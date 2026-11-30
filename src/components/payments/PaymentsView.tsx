@@ -79,7 +79,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, onMar
 
   const getJob = (id: string) => jobs.find((job) => job.id === id)
   const periodEntries = entries.filter((entry) => entry.date >= startDate && entry.date <= endDate)
-  const unpaidEntries = periodEntries.filter((entry) => !entry.paid)
+  const unpaidEntries = periodEntries.filter((entry) => !entry.paid && amountFor(entry) > 0)
   const paidEntries = periodEntries.filter((entry) => entry.paid)
   const allPaidEntries = [...entries]
     .filter((entry) => entry.paid)

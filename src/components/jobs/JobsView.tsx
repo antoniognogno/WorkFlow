@@ -37,6 +37,7 @@ export const JobsView: React.FC<JobsViewProps> = ({ jobs, onCreateJob, onUpdateJ
   const [name, setName] = useState('')
   const [client, setClient] = useState('')
   const [rate, setRate] = useState('')
+  const [isUnpaid, setIsUnpaid] = useState(false)
   const [overtimeEnabled, setOvertimeEnabled] = useState(false)
   const [overtimeMultiplier, setOvertimeMultiplier] = useState('1.5')
   const [selectedColor, setSelectedColor] = useState<string>(() => getDefaultJobColor(jobs.length))
@@ -44,7 +45,7 @@ export const JobsView: React.FC<JobsViewProps> = ({ jobs, onCreateJob, onUpdateJ
   const [presetStarts, setPresetStarts] = useState<Record<string, string>>({})
   const [presetEnds, setPresetEnds] = useState<Record<string, string>>({})
   const [editingId, setEditingId] = useState<string | null>(null)
-  const [editValues, setEditValues] = useState<Record<string, { name: string; client: string; rate: string; overtimeEnabled: boolean; overtimeMultiplier: string; color: string }>>({})
+  const [editValues, setEditValues] = useState<Record<string, { name: string; client: string; rate: string; isUnpaid: boolean; overtimeEnabled: boolean; overtimeMultiplier: string; color: string }>>({})
   const [applyAll, setApplyAll] = useState<Record<string, boolean>>({})
   const [confirmationText, setConfirmationText] = useState<Record<string, string>>({})
 
@@ -52,11 +53,19 @@ export const JobsView: React.FC<JobsViewProps> = ({ jobs, onCreateJob, onUpdateJ
     e.preventDefault()
     if (!name.trim()) return
 
-    await onCreateJob(name.trim(), client.trim(), parseFloat(rate) || 0, overtimeEnabled, parseFloat(overtimeMultiplier) || 1.5, selectedColor)
+    await onCreateJob(
+      name.trim(),
+      client.trim(),
+      isUnpaid ? 0 : parseFloat(rate) || 0,
+      isUnpaid ? false : overtimeEnabled,
+      parseFloat(overtimeMultiplier) || 1.5,
+      selectedColor,
+    )
 
     setName('')
     setClient('')
     setRate('')
+    setIsUnpaid(false)
     setOvertimeEnabled(false)
     setSelectedColor(getDefaultJobColor(jobs.length + 1))
     toast.success('Lavoro creato!')
@@ -82,13 +91,15 @@ export const JobsView: React.FC<JobsViewProps> = ({ jobs, onCreateJob, onUpdateJ
 
   const beginEdit = (job: Job) => {
     setEditingId(job.id)
-    setEditValues((current) => ({ ...current, [job.id]: { name: job.name, client: job.client, rate: String(job.rate), overtimeEnabled: job.overtimeEnabled, overtimeMultiplier: String(job.overtimeMultiplier), color: job.color } }))
+    setEditValues((current) => ({ ...current, [job.id]: { name: job.name, client: job.client, rate: String(job.rate), isUnpaid: job.rate === 0, overtimeEnabled: job.overtimeEnabled, overtimeMultiplier: String(job.overtimeMultiplier), color: job.color } }))
   }
 
   const saveEdit = async (job: Job) => {
     const values = editValues[job.id]
     if (!values?.name.trim() || (applyAll[job.id] && confirmationText[job.id] !== 'Conferma')) return
-    await onUpdateJob(job.id, values.name.trim(), values.client.trim(), Number(values.rate) || 0, values.overtimeEnabled, Number(values.overtimeMultiplier) || 1.5, Boolean(applyAll[job.id]), isValidJobColor(values.color) ? values.color : getDefaultJobColor(0))
+    const nextRate = values.isUnpaid ? 0 : Number(values.rate) || 0
+    const nextOvertimeEnabled = values.isUnpaid ? false : values.overtimeEnabled
+    await onUpdateJob(job.id, values.name.trim(), values.client.trim(), nextRate, nextOvertimeEnabled, Number(values.overtimeMultiplier) || 1.5, Boolean(applyAll[job.id]), isValidJobColor(values.color) ? values.color : getDefaultJobColor(0))
     setEditingId(null)
     setConfirmationText((current) => ({ ...current, [job.id]: '' }))
   }
@@ -104,13 +115,38 @@ export const JobsView: React.FC<JobsViewProps> = ({ jobs, onCreateJob, onUpdateJ
               <p className="-mt-2 text-[11px] text-muted-foreground">Il nome identifica l’attività nei registri, nei report e nei pagamenti.</p>
               <label className="block text-xs font-semibold text-muted-foreground">Cliente<Input className="mt-1" value={editValues[j.id]?.client ?? j.client} onChange={(event) => setEditValues((current) => ({ ...current, [j.id]: { ...current[j.id], client: event.target.value } }))} placeholder="Nome del cliente" aria-label="Cliente" /></label>
               <p className="-mt-2 text-[11px] text-muted-foreground">Il cliente viene mostrato insieme al lavoro per distinguere i committenti.</p>
-              <div className="grid grid-cols-2 gap-2">
-                <label className="block text-xs font-semibold text-muted-foreground">Tariffa normale<Input className="mt-1" type="number" min="0" step="0.5" value={editValues[j.id]?.rate ?? j.rate} onChange={(event) => setEditValues((current) => ({ ...current, [j.id]: { ...current[j.id], rate: event.target.value } }))} aria-label="Tariffa normale in euro all'ora" /></label>
-                <label className="block text-xs font-semibold text-muted-foreground">Moltiplicatore extra<Input className="mt-1" type="number" min="1" step="0.1" value={editValues[j.id]?.overtimeMultiplier ?? j.overtimeMultiplier} onChange={(event) => setEditValues((current) => ({ ...current, [j.id]: { ...current[j.id], overtimeMultiplier: event.target.value } }))} aria-label="Moltiplicatore degli straordinari" /></label>
-              </div>
-              <p className="-mt-2 text-[11px] text-muted-foreground">La tariffa normale è l’importo orario base. Il moltiplicatore determina quanto vale un’ora straordinaria, se attivata.</p>
-              <label className="flex items-center gap-2 text-xs text-muted-foreground"><input type="checkbox" checked={editValues[j.id]?.overtimeEnabled ?? j.overtimeEnabled} onChange={(event) => setEditValues((current) => ({ ...current, [j.id]: { ...current[j.id], overtimeEnabled: event.target.checked } }))} /> Attiva tariffa straordinari</label>
-              <p className="-mt-2 text-[11px] text-muted-foreground">Se attivo, i minuti indicati come straordinari vengono calcolati con la tariffa base moltiplicata.</p>
+              <label className="flex items-center gap-2 rounded-lg border border-border p-2 text-xs text-muted-foreground">
+                <input
+                  type="checkbox"
+                  checked={Boolean(editValues[j.id]?.isUnpaid)}
+                  onChange={(event) => {
+                    const checked = event.target.checked
+                    setEditValues((current) => ({
+                      ...current,
+                      [j.id]: {
+                        ...current[j.id],
+                        isUnpaid: checked,
+                        rate: checked ? '0' : (current[j.id]?.rate === '0' ? '' : current[j.id]?.rate),
+                        overtimeEnabled: checked ? false : current[j.id]?.overtimeEnabled,
+                      },
+                    }))
+                  }}
+                />
+                Attività non retribuita (volontariato, tirocinio, gratis)
+              </label>
+              {editValues[j.id]?.isUnpaid ? (
+                <p className="text-[11px] text-muted-foreground">Nessun compenso: le ore restano nel registro e nei report, ma non compariranno tra i pagamenti.</p>
+              ) : (
+                <>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="block text-xs font-semibold text-muted-foreground">Tariffa normale<Input className="mt-1" type="number" min="0" step="0.5" value={editValues[j.id]?.rate ?? j.rate} onChange={(event) => setEditValues((current) => ({ ...current, [j.id]: { ...current[j.id], rate: event.target.value } }))} aria-label="Tariffa normale in euro all'ora" /></label>
+                    <label className="block text-xs font-semibold text-muted-foreground">Moltiplicatore extra<Input className="mt-1" type="number" min="1" step="0.1" value={editValues[j.id]?.overtimeMultiplier ?? j.overtimeMultiplier} onChange={(event) => setEditValues((current) => ({ ...current, [j.id]: { ...current[j.id], overtimeMultiplier: event.target.value } }))} aria-label="Moltiplicatore degli straordinari" /></label>
+                  </div>
+                  <p className="-mt-2 text-[11px] text-muted-foreground">La tariffa normale è l’importo orario base. Il moltiplicatore determina quanto vale un’ora straordinaria, se attivata.</p>
+                  <label className="flex items-center gap-2 text-xs text-muted-foreground"><input type="checkbox" checked={editValues[j.id]?.overtimeEnabled ?? j.overtimeEnabled} onChange={(event) => setEditValues((current) => ({ ...current, [j.id]: { ...current[j.id], overtimeEnabled: event.target.checked } }))} /> Attiva tariffa straordinari</label>
+                  <p className="-mt-2 text-[11px] text-muted-foreground">Se attivo, i minuti indicati come straordinari vengono calcolati con la tariffa base moltiplicata.</p>
+                </>
+              )}
               <div>
                 <p className="mb-2 text-xs font-semibold text-muted-foreground">Colore del lavoro</p>
                 <div className="flex flex-wrap gap-2">
@@ -149,7 +185,9 @@ export const JobsView: React.FC<JobsViewProps> = ({ jobs, onCreateJob, onUpdateJ
                 </div>
               </div>
               <div className="flex items-center gap-2">
-                <span className="font-bold text-success text-sm">{formatCurrency(j.rate)}/h</span>
+                <span className={`font-bold text-sm ${j.rate === 0 ? 'text-muted-foreground' : 'text-success'}`}>
+                  {j.rate === 0 ? 'Non retribuito' : `${formatCurrency(j.rate)}/h`}
+                </span>
                 <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-primary" onClick={() => beginEdit(j)} aria-label={`Modifica ${j.name}`}><Pencil className="h-4 w-4" /></Button>
                 <Button
                   variant="ghost"
@@ -211,22 +249,45 @@ export const JobsView: React.FC<JobsViewProps> = ({ jobs, onCreateJob, onUpdateJ
               <Input placeholder="Cliente" value={client} onChange={(e) => setClient(e.target.value)} />
             </div>
             <label className="flex items-center gap-2 rounded-lg border border-border p-2 text-xs">
-              <input type="checkbox" checked={overtimeEnabled} onChange={(e) => setOvertimeEnabled(e.target.checked)} />
-              Straordinari pagati di più
-              {overtimeEnabled && (
-                <Input className="ml-auto h-9 w-20 text-xs" inputMode="decimal" type="number" min="1" step="0.1" value={overtimeMultiplier} onChange={(e) => setOvertimeMultiplier(e.target.value)} aria-label="Moltiplicatore straordinari" />
-              )}
-            </label>
-            <div className="flex gap-2">
-              <Input
-                type="number"
-                inputMode="decimal"
-                step="0.5"
-                placeholder="Tariffa €/ora"
-                value={rate}
-                onChange={(e) => setRate(e.target.value)}
-                required
+              <input
+                type="checkbox"
+                checked={isUnpaid}
+                onChange={(e) => {
+                  const checked = e.target.checked
+                  setIsUnpaid(checked)
+                  if (checked) {
+                    setRate('0')
+                    setOvertimeEnabled(false)
+                  } else if (rate === '0') {
+                    setRate('')
+                  }
+                }}
               />
+              Attività non retribuita (volontariato, tirocinio, gratis)
+            </label>
+            {!isUnpaid && (
+              <label className="flex items-center gap-2 rounded-lg border border-border p-2 text-xs">
+                <input type="checkbox" checked={overtimeEnabled} onChange={(e) => setOvertimeEnabled(e.target.checked)} />
+                Straordinari pagati di più
+                {overtimeEnabled && (
+                  <Input className="ml-auto h-9 w-20 text-xs" inputMode="decimal" type="number" min="1" step="0.1" value={overtimeMultiplier} onChange={(e) => setOvertimeMultiplier(e.target.value)} aria-label="Moltiplicatore straordinari" />
+                )}
+              </label>
+            )}
+            <div className="flex gap-2">
+              {isUnpaid ? (
+                <p className="flex-1 self-center text-[11px] text-muted-foreground">Nessun compenso (0 €/h): contato solo nelle ore.</p>
+              ) : (
+                <Input
+                  type="number"
+                  inputMode="decimal"
+                  step="0.5"
+                  placeholder="Tariffa €/ora"
+                  value={rate}
+                  onChange={(e) => setRate(e.target.value)}
+                  required
+                />
+              )}
               <Button type="submit" className="font-bold shrink-0">
                 <Plus className="h-4 w-4 mr-1" /> Crea
               </Button>

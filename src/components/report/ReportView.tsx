@@ -83,6 +83,7 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
   const [customTo, setCustomTo] = useState('')
   const [filter, setFilter] = useState('all')
   const [groupSameName, setGroupSameName] = useState(false)
+  const [onlyUnpaid, setOnlyUnpaid] = useState(true)
   const [totalTemplate, setTotalTemplate] = useState(
     localStorage.getItem('report_total_template') || 'Totale: {ore} = {euro}'
   )
@@ -110,11 +111,15 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
   const getJob = (id: string): Job =>
     jobs.find((j) => j.id === id) || { id: '', name: '?', client: '', rate: 0, color: getDefaultJobColor(0) }
 
+  const getEntryAmount = (entry: Entry) =>
+    (entry.minutes / 60) * entry.rate + (entry.overtimeMinutes / 60) * (entry.overtimeRate || entry.rate)
+
   // Filtro temporale ed entità
   const filteredEntries = entries
     .filter((e) => {
       const matchDate = e.date >= startDate && e.date <= endDate
       if (!matchDate) return false
+      if (onlyUnpaid && (e.paid || getEntryAmount(e) <= 0)) return false
       if (filter === 'all') return true
       if (filter.startsWith('j:')) return e.jobId === filter.slice(2)
       if (filter.startsWith('c:')) return getJob(e.jobId).client === filter.slice(2)
@@ -1031,6 +1036,10 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
         ]}
       />
       <label className="flex items-center gap-2 rounded-xl border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
+        <input type="checkbox" checked={onlyUnpaid} onChange={(event) => setOnlyUnpaid(event.target.checked)} className="h-5 w-5 shrink-0 accent-primary" />
+        Solo ore ancora da pagare
+      </label>
+      <label className="flex items-center gap-2 rounded-xl border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
         <input type="checkbox" checked={groupSameName} onChange={(event) => setGroupSameName(event.target.checked)} className="h-5 w-5 shrink-0 accent-primary" />
         Raggruppa nel riepilogo i lavori con lo stesso nome
       </label>
@@ -1211,7 +1220,9 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
       <Card>
         <CardContent className="p-4 divide-y divide-border">
           {filteredEntries.length === 0 ? (
-            <p className="text-xs text-center text-muted-foreground py-3">Nessuna ora nel periodo selezionato</p>
+            <p className="text-xs text-center text-muted-foreground py-3">
+              {onlyUnpaid ? 'Nessuna ora da pagare nel periodo selezionato' : 'Nessuna ora nel periodo selezionato'}
+            </p>
           ) : (
             filteredEntries.map((e) => {
               const j = getJob(e.jobId)

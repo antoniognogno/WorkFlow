@@ -101,6 +101,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   const [newJobName, setNewJobName] = useState('')
   const [newJobClient, setNewJobClient] = useState('')
   const [newJobRate, setNewJobRate] = useState('')
+  const [newJobUnpaid, setNewJobUnpaid] = useState(false)
   const [newJobOvertime, setNewJobOvertime] = useState(false)
   const [newJobMultiplier, setNewJobMultiplier] = useState('1.5')
   const [dateInput, setDateInput] = useState(formatDateInput(initialDate))
@@ -142,10 +143,17 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   const createJob = async (event: React.FormEvent) => {
     event.preventDefault()
     if (!newJobName.trim()) return
-    await onCreateJob(newJobName.trim(), newJobClient.trim(), Number(newJobRate) || 0, newJobOvertime, Number(newJobMultiplier) || 1.5)
+    await onCreateJob(
+      newJobName.trim(),
+      newJobClient.trim(),
+      newJobUnpaid ? 0 : Number(newJobRate) || 0,
+      newJobUnpaid ? false : newJobOvertime,
+      Number(newJobMultiplier) || 1.5,
+    )
     setNewJobName('')
     setNewJobClient('')
     setNewJobRate('')
+    setNewJobUnpaid(false)
     setNewJobOvertime(false)
   }
   const confirmTrashAction = async () => {
@@ -183,7 +191,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
       <Card><CardContent className="p-4">
         <div className="mb-3 flex items-center gap-2"><Clock3 className="h-4 w-4 text-primary" /><h3 className="font-bold">{editingId ? 'Modifica registrazione' : 'Registra attività'}</h3>{editingId && <button type="button" className="ml-auto text-muted-foreground" onClick={() => { setEditingId(null); setShowNotes(false); setForm({ ...emptyForm, jobId: form.jobId, date: today }); setDateInput(formatDateInput(today)) }}><X className="h-4 w-4" /></button>}</div>
         <form onSubmit={submitEntry} className="space-y-3">
-          <Select value={form.jobId} onChange={(value) => updateForm('jobId', value)} required options={[{ value: '', label: 'Scegli un lavoro' }, ...jobs.map((job) => ({ value: job.id, label: `${job.name}${job.client ? ` · ${job.client}` : ' · Nessun cliente'} · ${formatCurrency(job.rate)}/h` }))]} />
+          <Select value={form.jobId} onChange={(value) => updateForm('jobId', value)} required options={[{ value: '', label: 'Scegli un lavoro' }, ...jobs.map((job) => ({ value: job.id, label: `${job.name}${job.client ? ` · ${job.client}` : ' · Nessun cliente'} · ${job.rate === 0 ? 'Non retribuito' : `${formatCurrency(job.rate)}/h`}` }))]} />
           <div className="grid grid-cols-2 gap-2">
             <Input type="text" inputMode="numeric" autoComplete="off" placeholder="gg/mm/aaaa" aria-label="Data (giorno, mese, anno)" value={dateInput} onChange={(event) => setDateInput(event.target.value)} onBlur={() => { const normalized = normalizeDateInput(dateInput); if (normalized) { updateForm('date', normalized); setDateInput(formatDateInput(normalized)) } }} required />
             <div className="grid min-w-0 grid-cols-2 gap-2"><Input type="text" inputMode="numeric" autoComplete="off" placeholder="Inizio (hh:mm)" aria-label="Orario di inizio" value={form.start} onChange={(event) => updateForm('start', event.target.value)} onBlur={() => { const normalized = normalizeTimeInput(form.start); if (normalized) updateForm('start', normalized) }} required /><Input type="text" inputMode="numeric" autoComplete="off" placeholder="Fine (hh:mm)" aria-label="Orario di fine" value={form.end} onChange={(event) => updateForm('end', event.target.value)} onBlur={() => { const normalized = normalizeTimeInput(form.end); if (normalized) updateForm('end', normalized) }} required /></div>
@@ -257,7 +265,11 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                       <p className="truncate text-sm font-bold">{job?.name ?? 'Lavoro'}{job?.client ? ` · ${job.client}` : ''}</p>
                       <p className="mt-0.5 text-[11px] text-muted-foreground">{formatDateItalian(entry.date)} · {entry.start}–{entry.end}</p>
                     </div>
-                    <p className="shrink-0 text-sm font-black text-success">{formatCurrency(amount)}</p>
+                    {amount === 0 ? (
+                      <p className="shrink-0 text-xs font-semibold text-muted-foreground">Non retribuito</p>
+                    ) : (
+                      <p className="shrink-0 text-sm font-black text-success">{formatCurrency(amount)}</p>
+                    )}
                   </div>
                   <p className="mt-1 text-[11px] text-muted-foreground">
                     {formatDuration(entry.minutes)} lavorate{entry.overtimeMinutes ? ` · ${formatDuration(entry.overtimeMinutes)} extra` : ''}{entry.breakMinutes ? ` · pausa ${formatDuration(entry.breakMinutes)}` : ''}
@@ -292,7 +304,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
         })}</div>}
       </CardContent></Card>}
 
-      <Card><CardContent className="p-4"><div className="mb-3 flex items-center gap-2"><BriefcaseBusiness className="h-4 w-4 text-primary" /><h3 className="font-bold">Nuovo lavoro</h3></div><form onSubmit={createJob} className="space-y-2"><Input placeholder="Nome del lavoro" value={newJobName} onChange={(event) => setNewJobName(event.target.value)} required /><div className="grid grid-cols-2 gap-2"><Input placeholder="Cliente" value={newJobClient} onChange={(event) => setNewJobClient(event.target.value)} /><Input inputMode="decimal" type="number" min="0" step="0.5" placeholder="€/ora" value={newJobRate} onChange={(event) => setNewJobRate(event.target.value)} required /></div><label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={newJobOvertime} onChange={(event) => setNewJobOvertime(event.target.checked)} /> Straordinari maggiorati {newJobOvertime && <Input className="ml-auto h-9 w-20" inputMode="decimal" type="number" min="1" step="0.1" value={newJobMultiplier} onChange={(event) => setNewJobMultiplier(event.target.value)} />}</label><Button type="submit" className="w-full"><Plus className="mr-1 h-4 w-4" /> Crea lavoro</Button></form></CardContent></Card>
+      <Card><CardContent className="p-4"><div className="mb-3 flex items-center gap-2"><BriefcaseBusiness className="h-4 w-4 text-primary" /><h3 className="font-bold">Nuovo lavoro</h3></div><form onSubmit={createJob} className="space-y-2"><Input placeholder="Nome del lavoro" value={newJobName} onChange={(event) => setNewJobName(event.target.value)} required /><label className="flex items-center gap-2 text-xs text-muted-foreground"><input type="checkbox" checked={newJobUnpaid} onChange={(event) => { const checked = event.target.checked; setNewJobUnpaid(checked); if (checked) { setNewJobRate('0'); setNewJobOvertime(false) } else if (newJobRate === '0') { setNewJobRate('') } }} /> Attività non retribuita (volontariato, tirocinio, gratis)</label><div className="grid grid-cols-2 gap-2"><Input placeholder="Cliente" value={newJobClient} onChange={(event) => setNewJobClient(event.target.value)} />{newJobUnpaid ? <p className="self-center text-[11px] text-muted-foreground">Nessun compenso (0 €/h)</p> : <Input inputMode="decimal" type="number" min="0" step="0.5" placeholder="€/ora" value={newJobRate} onChange={(event) => setNewJobRate(event.target.value)} required />}</div>{!newJobUnpaid && <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={newJobOvertime} onChange={(event) => setNewJobOvertime(event.target.checked)} /> Straordinari maggiorati {newJobOvertime && <Input className="ml-auto h-9 w-20" inputMode="decimal" type="number" min="1" step="0.1" value={newJobMultiplier} onChange={(event) => setNewJobMultiplier(event.target.value)} />}</label>}<Button type="submit" className="w-full"><Plus className="mr-1 h-4 w-4" /> Crea lavoro</Button></form></CardContent></Card>
 
       {trashConfirmation && (
         <div className="fixed inset-0 z-[80] flex items-end justify-center bg-black/55 p-3 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="trash-confirmation-title">

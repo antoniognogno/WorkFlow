@@ -149,4 +149,56 @@ describe('main user workflows', () => {
     expect(screen.getAllByText('Babysitter').length).toBeGreaterThan(0)
     expect(screen.getAllByText(/30,00/).length).toBeGreaterThan(0)
   })
+
+  it('filters report and exported message to unpaid entries by default and allows toggling all', async () => {
+    const user = userEvent.setup()
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    })
+
+    const paidEntry = {
+      ...entry,
+      id: 'entry-paid',
+      start: '09:00',
+      end: '11:00',
+      paid: true,
+      paidAt: `${entry.date}T12:00:00.000Z`,
+    }
+
+    render(<ReportView jobs={[job]} entries={[entry, paidEntry]} />)
+
+    await user.click(screen.getByRole('button', { name: 'Dettaglio' }))
+    const onlyUnpaidCheckbox = screen.getByRole('checkbox', { name: /Solo ore ancora da pagare/ })
+    expect(onlyUnpaidCheckbox).toBeChecked()
+    expect(screen.queryByText(/60,00/)).not.toBeInTheDocument()
+    expect(screen.getAllByText(/30,00/).length).toBeGreaterThan(0)
+
+    await user.click(screen.getAllByRole('button').find((btn) => btn.querySelector('svg.lucide-copy'))!)
+    expect(writeText).toHaveBeenCalledTimes(1)
+    const copiedMessage = writeText.mock.calls[0][0] as string
+    expect(copiedMessage).toContain('16:00–18:00')
+    expect(copiedMessage).not.toContain('09:00–11:00')
+
+    await user.click(onlyUnpaidCheckbox)
+    expect(screen.getAllByText(/60,00/).length).toBeGreaterThan(0)
+  })
+
+  it('supports creating an unpaid volunteer/internship job and excludes zero-pay entries from payments', async () => {
+    const user = userEvent.setup()
+    const onCreateJob = vi.fn().mockResolvedValue(undefined)
+
+    render(<JobsView jobs={[]} onCreateJob={onCreateJob} onUpdateJob={noopAsync} onDeleteJob={noopAsync} onAddPreset={noopAsync} onDeletePreset={noopAsync} />)
+    await user.type(screen.getByPlaceholderText('Nome (es. Ripetizioni)'), 'Croce Rossa')
+    await user.click(screen.getByRole('checkbox', { name: /Attività non retribuita/ }))
+    await user.click(screen.getByRole('button', { name: 'Crea' }))
+
+    expect(onCreateJob).toHaveBeenCalledWith('Croce Rossa', '', 0, false, 1.5, '#7aa6bd')
+
+    const volunteerJob = { ...job, id: 'job-vol', name: 'Croce Rossa', rate: 0 }
+    const volunteerEntry = { ...entry, id: 'entry-vol', jobId: 'job-vol', rate: 0, overtimeRate: 0, paid: false }
+    render(<PaymentsView jobs={[volunteerJob]} entries={[volunteerEntry]} onMarkEntriesPaid={noopAsync} onUpdatePayment={noopAsync} onCancelPayment={noopAsync} />)
+    expect(screen.queryByRole('checkbox', { name: 'Seleziona Croce Rossa' })).not.toBeInTheDocument()
+  })
 })
