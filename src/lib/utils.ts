@@ -6,6 +6,9 @@ export function cn(...inputs: ClassValue[]) {
 }
 
 export const formatCurrency = (amount: number): string => {
+  if (typeof document !== 'undefined' && document.documentElement.dataset.privacy === 'true') {
+    return '••• €'
+  }
   return new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR' }).format(amount)
 }
 

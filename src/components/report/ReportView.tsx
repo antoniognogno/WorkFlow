@@ -3,7 +3,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { formatCurrency, formatDateItalian, formatDuration, getPeriodRange, DAY_NAMES } from '@/lib/utils'
-import { ChevronLeft, ChevronRight, Share2, Copy, Download, TrendingUp, TrendingDown, CalendarCheck, Clock3, WalletCards, Award, Plus } from 'lucide-react'
+import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, Share2, Copy, Download, TrendingUp, TrendingDown, CalendarCheck, Clock3, Award, Plus, CheckCircle2, FileText } from 'lucide-react'
 import { toast } from 'sonner'
 import { Select } from '@/components/ui/select'
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
@@ -38,6 +38,7 @@ interface ReportViewProps {
   jobs: Job[]
   entries: Entry[]
   onAddForDate?: (date: string) => void
+  onPayClient?: (client: string) => void
 }
 
 type Period = 'last7' | 'last30' | 'week' | 'month' | 'quarter' | 'semester' | 'year' | 'custom'
@@ -70,9 +71,9 @@ const JobChartTooltip = ({ active, payload }: JobChartTooltipProps) => {
   )
 }
 
-export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForDate }) => {
+export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForDate, onPayClient }) => {
   const [reportView, setReportView] = useState<'dashboard' | 'detail'>(() =>
-    localStorage.getItem('workflow-report-view') === 'detail' ? 'detail' : 'dashboard',
+    localStorage.getItem('workflow-report-view') === 'dashboard' ? 'dashboard' : 'detail',
   )
   const [goals] = useState(() => loadGoals())
   const [selectedCalendarDate, setSelectedCalendarDate] = useState(() => new Date().toISOString().slice(0, 10))
@@ -82,10 +83,73 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
   const [customFrom, setCustomFrom] = useState('')
   const [customTo, setCustomTo] = useState('')
   const [filter, setFilter] = useState('all')
-  const [groupSameName, setGroupSameName] = useState(false)
-  const [onlyUnpaid, setOnlyUnpaid] = useState(true)
+  const [groupSameName, setGroupSameName] = useState(() =>
+    localStorage.getItem('workflow-report-group-same-name') === 'true',
+  )
+  const [onlyUnpaid, setOnlyUnpaid] = useState(() =>
+    localStorage.getItem('workflow-report-only-unpaid') !== 'false',
+  )
+  const [includeHeader, setIncludeHeader] = useState(() =>
+    localStorage.getItem('report_include_header') === 'true',
+  )
+  const [showMessagePreview, setShowMessagePreview] = useState(() =>
+    localStorage.getItem('workflow-report-show-preview') !== 'false',
+  )
+  const [showEntriesList, setShowEntriesList] = useState(() =>
+    localStorage.getItem('workflow-report-show-entries') === 'true',
+  )
+  const [pdfPage, setPdfPage] = useState(false)
+  const defaultPdfOptions = {
+    showAmount: true,
+    showJob: true,
+    showTimeRange: true,
+    showWeekday: true,
+    showOvertime: false,
+    showRate: false,
+    showNotes: true,
+    showPaymentStatus: true,
+    showTotals: true,
+    showSignatures: false,
+    showPeriod: true,
+    showGeneratedDate: true,
+    accentColor: '#267491',
+    issuer: '',
+    recipient: '',
+    footerNote: '',
+  }
+  const [pdfOptions, setPdfOptions] = useState(() => {
+    try {
+      const saved = localStorage.getItem('workflow-pdf-options')
+      if (saved) return { ...defaultPdfOptions, ...(JSON.parse(saved) as Partial<typeof defaultPdfOptions>) }
+    } catch {
+      // ignore invalid JSON
+    }
+    return defaultPdfOptions
+  })
+  const [customPdfTitle, setCustomPdfTitle] = useState('')
+
+  const updatePdfOption = <K extends keyof typeof pdfOptions>(key: K, value: (typeof pdfOptions)[K]) => {
+    setPdfOptions((current) => {
+      const next = { ...current, [key]: value }
+      localStorage.setItem('workflow-pdf-options', JSON.stringify(next))
+      return next
+    })
+  }
+
+  const applyPdfPreset = (preset: 'full' | 'timesheet') => {
+    setPdfOptions((current) => {
+      const next = preset === 'timesheet'
+        ? { ...current, showAmount: false, showRate: false, showPaymentStatus: false, showSignatures: true, showTotals: true }
+        : { ...current, showAmount: true, showPaymentStatus: true, showSignatures: false, showTotals: true }
+      localStorage.setItem('workflow-pdf-options', JSON.stringify(next))
+      return next
+    })
+  }
+  const [headerTemplate, setHeaderTemplate] = useState(
+    localStorage.getItem('report_header_template') ?? 'Riepilogo {cliente} · {periodo}',
+  )
   const [totalTemplate, setTotalTemplate] = useState(
-    localStorage.getItem('report_total_template') || 'Totale: {ore} = {euro}'
+    localStorage.getItem('tpl_tot') || localStorage.getItem('report_total_template') || 'Totale: {ore} = {euro}'
   )
 
   useEffect(() => {
@@ -349,31 +413,76 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
   }, [dashboardMonthOffset, entries, goals, jobs])
 
   // Generatore testo messaggio
-  const generateMessage = () => {
-    const lines = filteredEntries.map((e) => {
+  const buildMessage = (targetEntries: Entry[], clientLabel?: string) => {
+    const entryClients = Array.from(new Set(targetEntries.map((entry) => {
+      const job = getJob(entry.jobId)
+      return job.client || job.name || 'Nessun cliente'
+    })))
+    const resolvedClient = clientLabel
+      || (filter.startsWith('c:') ? filter.slice(2) : entryClients.length === 1 ? entryClients[0] : 'tutti i clienti')
+    const periodLabel = `${formatDateItalian(startDate)} – ${formatDateItalian(endDate)}`
+    const headerLine = includeHeader && headerTemplate.trim()
+      ? headerTemplate.trim().replaceAll('{cliente}', resolvedClient).replaceAll('{periodo}', periodLabel)
+      : ''
+
+    const rowTemplate = (localStorage.getItem('tpl_row') || '{giorno} {data}: {da}–{a} ({ore}) → {euro}')
+      .replace('({ore} h)', '({ore})')
+    const lines = targetEntries.map((e) => {
       const d = new Date(e.date + 'T12:00:00')
+      const j = getJob(e.jobId)
       const dayName = DAY_NAMES[d.getDay()]
       const dateFormatted = formatDateItalian(e.date)
       const hours = formatDuration(e.minutes)
-      const euro = formatCurrency((e.minutes / 60) * e.rate + (e.overtimeMinutes / 60) * (e.overtimeRate || e.rate))
+      const euro = formatCurrency(getEntryAmount(e))
       const overtime = e.overtimeMinutes ? ` + ${formatDuration(e.overtimeMinutes)} extra` : ''
       const note = e.note?.trim() ? `\nNota: ${e.note.trim()}` : ''
-      return `${dayName} ${dateFormatted}: ${e.start}–${e.end} (${hours}${overtime}) → ${euro}${note}`
+      const rowText = rowTemplate.replace(/\{(\w+)\}/g, (_, k) => {
+        const map: Record<string, string> = {
+          giorno: dayName,
+          data: dateFormatted,
+          ore: `${hours}${overtime}`,
+          da: e.start,
+          a: e.end,
+          euro,
+          tariffa: `${formatCurrency(e.rate)}/h`,
+          tariffaExtra: `${formatCurrency(e.overtimeRate || e.rate)}/h`,
+          lavoro: j.name,
+          cliente: j.client,
+        }
+        return map[k] ?? `{${k}}`
+      })
+      return `${rowText}${note}`
     })
+    const targetMinutes = targetEntries.reduce((acc, cur) => acc + cur.minutes + cur.overtimeMinutes, 0)
+    const targetPay = targetEntries.reduce((acc, cur) => acc + getEntryAmount(cur), 0)
     const totalLine = totalTemplate
-      .replaceAll('{ore}', formatDuration(totalMinutes))
-      .replaceAll('{euro}', formatCurrency(totalPay))
-    return `${lines.join('\n')}\n\n${totalLine}`
+      .replaceAll('{ore}', formatDuration(targetMinutes))
+      .replaceAll('{euro}', formatCurrency(targetPay))
+    return `${headerLine ? `${headerLine}\n\n` : ''}${lines.join('\n')}\n\n${totalLine}`
   }
 
-  const handleCopy = () => {
-    navigator.clipboard.writeText(generateMessage())
-    toast.success('Riepilogo copiato!')
+  const handleCopy = (targetEntries = filteredEntries, label?: string) => {
+    navigator.clipboard.writeText(buildMessage(targetEntries, label))
+    toast.success(label ? `Riepilogo ${label} copiato!` : 'Riepilogo copiato!')
   }
 
-  const handleWhatsApp = () => {
-    window.open(`https://wa.me/?text=${encodeURIComponent(generateMessage())}`, '_blank')
+  const handleWhatsApp = (targetEntries = filteredEntries, label?: string) => {
+    window.open(`https://wa.me/?text=${encodeURIComponent(buildMessage(targetEntries, label))}`, '_blank')
   }
+
+  const clientGroups = useMemo(() => {
+    const groups = new Map<string, { client: string; entries: Entry[]; minutes: number; pay: number }>()
+    filteredEntries.forEach((entry) => {
+      const job = getJob(entry.jobId)
+      const clientName = job.client || job.name || 'Nessun cliente'
+      const current = groups.get(clientName) ?? { client: clientName, entries: [], minutes: 0, pay: 0 }
+      current.entries.push(entry)
+      current.minutes += entry.minutes + entry.overtimeMinutes
+      current.pay += getEntryAmount(entry)
+      groups.set(clientName, current)
+    })
+    return Array.from(groups.values()).sort((first, second) => second.pay - first.pay)
+  }, [filteredEntries, jobs])
 
   const handleExportCsv = () => {
     const header = ['Data', 'Inizio', 'Fine', 'Lavoro', 'Cliente', 'Ore', 'Straordinari', 'Compenso', 'Note']
@@ -405,14 +514,456 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
     toast.success('Report CSV esportato')
   }
 
+  const getDefaultPdfTitle = () => {
+    const uniqueJobsInReport = Array.from(new Set(filteredEntries.map((entry) => entry.jobId))).map((id) => getJob(id))
+    if (uniqueJobsInReport.length === 1) {
+      const j = uniqueJobsInReport[0]
+      return j.client ? `Foglio presenze - ${j.name} - ${j.client}` : `Foglio presenze - ${j.name}`
+    }
+    const uniqueClientsInReport = Array.from(new Set(uniqueJobsInReport.map((j) => j.client).filter(Boolean)))
+    if (uniqueClientsInReport.length === 1) {
+      return `Foglio presenze - ${uniqueClientsInReport[0]}`
+    }
+    if (filter.startsWith('j:')) {
+      const j = getJob(filter.slice(2))
+      return j.client ? `Foglio presenze - ${j.name} - ${j.client}` : `Foglio presenze - ${j.name}`
+    }
+    if (filter.startsWith('c:')) {
+      return `Foglio presenze - ${filter.slice(2)}`
+    }
+    return 'Foglio presenze'
+  }
+
+  const openPdfPage = () => {
+    setCustomPdfTitle(getDefaultPdfTitle())
+    setPdfPage(true)
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  const handleExportPdf = () => {
+    const win = window.open('', '_blank')
+    if (!win) {
+      toast.error('Consenti i pop-up per generare il PDF')
+      return
+    }
+    const escapeHtml = (value: string) =>
+      value
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;')
+
+    const docTitle = customPdfTitle.trim() || getDefaultPdfTitle()
+    const paidTotal = filteredEntries.filter((entry) => entry.paid).reduce((sum, entry) => sum + getEntryAmount(entry), 0)
+    const unpaidTotal = Math.max(0, totalPay - paidTotal)
+    const totalRegularMinutes = filteredEntries.reduce((sum, entry) => sum + entry.minutes, 0)
+    const totalOvertimeMinutes = filteredEntries.reduce((sum, entry) => sum + entry.overtimeMinutes, 0)
+
+    const headers = [
+      '<th>Data</th>',
+      pdfOptions.showTimeRange ? '<th>Orario</th>' : '',
+      pdfOptions.showJob ? '<th>Attività</th>' : '',
+      pdfOptions.showOvertime ? '<th>Ore</th><th>Extra</th>' : '<th>Durata</th>',
+      pdfOptions.showAmount && pdfOptions.showRate ? '<th style="text-align:right;">Tariffa</th>' : '',
+      pdfOptions.showNotes ? '<th>Note</th>' : '',
+      pdfOptions.showPaymentStatus ? '<th>Pagamento</th>' : '',
+      pdfOptions.showAmount ? '<th style="text-align:right;">Importo</th>' : '',
+    ].filter(Boolean).join('')
+
+    const colCount =
+      1
+      + Number(pdfOptions.showTimeRange)
+      + Number(pdfOptions.showJob)
+      + (pdfOptions.showOvertime ? 2 : 1)
+      + Number(pdfOptions.showAmount && pdfOptions.showRate)
+      + Number(pdfOptions.showNotes)
+      + Number(pdfOptions.showPaymentStatus)
+      + Number(pdfOptions.showAmount)
+
+    const rowsHtml = filteredEntries
+      .map((entry) => {
+        const job = getJob(entry.jobId)
+        const amount = getEntryAmount(entry)
+        const d = new Date(`${entry.date}T12:00:00`)
+        const dateLabel = pdfOptions.showWeekday
+          ? `${DAY_NAMES[d.getDay()].slice(0, 3)} ${formatDateItalian(entry.date)}`
+          : formatDateItalian(entry.date)
+        const paymentBadge = amount <= 0
+          ? '<span class="badge badge-muted">Non retribuito</span>'
+          : entry.paid
+            ? `<span class="badge badge-paid">Pagato${entry.paidAt ? ` il ${escapeHtml(formatDateItalian(entry.paidAt.slice(0, 10)))}` : ''}${entry.paymentMethod ? ` · ${escapeHtml(entry.paymentMethod)}` : ''}</span>`
+            : '<span class="badge badge-pending">Da pagare</span>'
+
+        const durationCells = pdfOptions.showOvertime
+          ? `<td class="nowrap">${escapeHtml(formatDuration(entry.minutes))}</td><td class="nowrap">${entry.overtimeMinutes ? escapeHtml(formatDuration(entry.overtimeMinutes)) : '—'}</td>`
+          : `<td class="nowrap">${escapeHtml(formatDuration(entry.minutes))}${entry.overtimeMinutes ? `<span class="sub"> + ${escapeHtml(formatDuration(entry.overtimeMinutes))} extra</span>` : ''}</td>`
+
+        return `
+          <tr>
+            <td class="nowrap">${escapeHtml(dateLabel)}</td>
+            ${pdfOptions.showTimeRange ? `<td class="nowrap">${escapeHtml(`${entry.start}–${entry.end}`)}</td>` : ''}
+            ${pdfOptions.showJob ? `<td><strong>${escapeHtml(job.name)}</strong></td>` : ''}
+            ${durationCells}
+            ${pdfOptions.showAmount && pdfOptions.showRate ? `<td class="nowrap" style="text-align:right;">${escapeHtml(formatCurrency(entry.rate))}/h</td>` : ''}
+            ${pdfOptions.showNotes ? `<td>${escapeHtml(entry.note?.trim() || '—')}</td>` : ''}
+            ${pdfOptions.showPaymentStatus ? `<td>${paymentBadge}</td>` : ''}
+            ${pdfOptions.showAmount ? `<td class="nowrap" style="text-align:right;font-weight:700;">${escapeHtml(formatCurrency(amount))}</td>` : ''}
+          </tr>
+        `
+      })
+      .join('')
+
+    win.document.write(`<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(docTitle)}</title>
+  <style>
+    @page { size: A4; margin: 0; }
+    * { box-sizing: border-box; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif; color: #18303d; margin: 0; padding: 15mm 16mm; background: #fff; }
+    .header { border-bottom: 2px solid ${escapeHtml(pdfOptions.accentColor)}; padding-bottom: 12px; margin-bottom: 16px; display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; }
+    h1 { margin: 0; font-size: 20px; font-weight: 800; color: #0f2532; letter-spacing: -0.02em; }
+    .meta { color: #526775; font-size: 12px; margin-top: 4px; }
+    .parties { text-align: right; font-size: 11.5px; color: #365060; line-height: 1.45; }
+    .parties strong { color: #0f2532; }
+    table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+    th, td { border-bottom: 1px solid #e2eaef; padding: 8px 7px; text-align: left; vertical-align: middle; }
+    th { background: #f3f7fa; font-weight: 700; color: #365060; text-transform: uppercase; font-size: 10px; letter-spacing: 0.04em; }
+    tbody tr:nth-child(even) { background: #fafcfd; }
+    .nowrap { white-space: nowrap; }
+    .sub { color: #607080; font-size: 10.5px; }
+    .badge { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 10px; font-weight: 700; white-space: nowrap; }
+    .badge-paid { background: #dff3ea; color: #176b52; }
+    .badge-pending { background: #fef3c7; color: #92400e; }
+    .badge-muted { background: #eef2f5; color: #526775; }
+    .summary { margin-top: 18px; display: flex; justify-content: flex-end; gap: 12px; flex-wrap: wrap; }
+    .summary-box { border: 1px solid #d8e2e8; border-radius: 10px; padding: 10px 14px; min-width: 115px; background: #f8fbfd; }
+    .summary-label { font-size: 10px; text-transform: uppercase; color: #526775; font-weight: 700; letter-spacing: 0.04em; }
+    .summary-value { font-size: 16px; font-weight: 800; color: #0f2532; margin-top: 2px; }
+    .summary-value.accent { color: ${escapeHtml(pdfOptions.accentColor)}; }
+    .signatures { margin-top: 34px; display: grid; grid-template-columns: 1fr 1fr; gap: 36px; }
+    .sig-line { border-top: 1px solid #94a3b8; padding-top: 6px; font-size: 11px; color: #526775; text-align: center; }
+    .footer-note { margin-top: 20px; padding-top: 10px; border-top: 1px dashed #d8e2e8; font-size: 11px; color: #526775; white-space: pre-wrap; }
+    .gen-date { margin-top: 14px; font-size: 10px; color: #94a3b8; text-align: right; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1>${escapeHtml(docTitle)}</h1>
+      ${pdfOptions.showPeriod ? `<div class="meta">Periodo: ${escapeHtml(formatDateItalian(startDate))} – ${escapeHtml(formatDateItalian(endDate))}${onlyUnpaid ? ' · Solo ore da pagare' : ''}</div>` : ''}
+    </div>
+    ${(pdfOptions.issuer.trim() || pdfOptions.recipient.trim()) ? `
+    <div class="parties">
+      ${pdfOptions.issuer.trim() ? `<div><strong>Da:</strong> ${escapeHtml(pdfOptions.issuer.trim())}</div>` : ''}
+      ${pdfOptions.recipient.trim() ? `<div><strong>A:</strong> ${escapeHtml(pdfOptions.recipient.trim())}</div>` : ''}
+    </div>` : ''}
+  </div>
+  <table>
+    <thead>
+      <tr>${headers}</tr>
+    </thead>
+    <tbody>
+      ${rowsHtml || `<tr><td colspan="${colCount}" style="text-align:center;color:#607080;padding:18px;">Nessuna registrazione nel periodo</td></tr>`}
+    </tbody>
+  </table>
+  ${pdfOptions.showTotals ? `
+  <div class="summary">
+    ${pdfOptions.showOvertime ? `
+    <div class="summary-box">
+      <div class="summary-label">Ore ordinarie</div>
+      <div class="summary-value">${escapeHtml(formatDuration(totalRegularMinutes))}</div>
+    </div>
+    <div class="summary-box">
+      <div class="summary-label">Straordinari</div>
+      <div class="summary-value">${escapeHtml(formatDuration(totalOvertimeMinutes))}</div>
+    </div>` : ''}
+    <div class="summary-box">
+      <div class="summary-label">Ore totali</div>
+      <div class="summary-value">${escapeHtml(formatDuration(totalMinutes))}</div>
+    </div>
+    ${pdfOptions.showAmount && pdfOptions.showPaymentStatus && paidTotal > 0 ? `
+    <div class="summary-box">
+      <div class="summary-label">Già pagato</div>
+      <div class="summary-value">${escapeHtml(formatCurrency(paidTotal))}</div>
+    </div>
+    <div class="summary-box">
+      <div class="summary-label">Da ricevere</div>
+      <div class="summary-value">${escapeHtml(formatCurrency(unpaidTotal))}</div>
+    </div>` : ''}
+    ${pdfOptions.showAmount ? `
+    <div class="summary-box">
+      <div class="summary-label">Totale</div>
+      <div class="summary-value accent">${escapeHtml(formatCurrency(totalPay))}</div>
+    </div>` : ''}
+  </div>` : ''}
+  ${pdfOptions.showSignatures ? `
+  <div class="signatures">
+    <div class="sig-line">Firma lavoratore</div>
+    <div class="sig-line">Firma datore di lavoro / cliente</div>
+  </div>` : ''}
+  ${pdfOptions.footerNote.trim() ? `<div class="footer-note">${escapeHtml(pdfOptions.footerNote.trim())}</div>` : ''}
+  ${pdfOptions.showGeneratedDate ? `<div class="gen-date">Documento generato il ${escapeHtml(formatDateItalian(new Date().toISOString().slice(0, 10)))}</div>` : ''}
+</body>
+</html>`)
+    win.document.close()
+    win.focus()
+    win.print()
+  }
+
   const uniqueClients = Array.from(new Set(jobs.map((j) => j.client).filter(Boolean)))
 
+  if (pdfPage) {
+    return (
+      <div className="view-enter space-y-4 pb-24">
+        <button type="button" onClick={() => setPdfPage(false)} className="flex min-h-10 items-center gap-2 rounded-xl text-sm font-semibold text-muted-foreground transition-colors hover:text-primary">
+          <ArrowLeft className="h-4 w-4" /> Torna al report
+        </button>
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Esportazione</p>
+          <h2 className="text-2xl font-black tracking-tight">Genera PDF</h2>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {filteredEntries.length} {filteredEntries.length === 1 ? 'registrazione' : 'registrazioni'} · {formatDuration(totalMinutes)}{pdfOptions.showAmount ? ` · ${formatCurrency(totalPay)}` : ''}
+          </p>
+        </div>
+
+        <Card>
+          <CardContent className="space-y-3 p-4">
+            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Filtri dati</p>
+            <div className="grid grid-cols-4 gap-1 rounded-[13px] bg-muted/60 p-1">
+              {[
+                ['last7', '7 giorni'],
+                ['last30', '30 giorni'],
+                ['week', 'Settimana'],
+                ['month', 'Mese'],
+                ['quarter', 'Trim.'],
+                ['semester', 'Sem.'],
+                ['year', 'Anno'],
+                ['custom', 'Date'],
+              ].map(([p, label]) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => {
+                    setPeriod(p as Period)
+                    setOffset(0)
+                  }}
+                  className={`rounded-[10px] px-1 py-1.5 text-[11px] font-semibold whitespace-nowrap transition-all ${
+                    period === p ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {period === 'custom' ? (
+              <div className="flex gap-2">
+                <input
+                  type="date"
+                  value={startDate}
+                  onChange={(e) => setCustomFrom(e.target.value)}
+                  className="flex-1 rounded-[12px] border border-border bg-card px-3 py-2 text-xs"
+                />
+                <input
+                  type="date"
+                  value={endDate}
+                  onChange={(e) => setCustomTo(e.target.value)}
+                  className="flex-1 rounded-[12px] border border-border bg-card px-3 py-2 text-xs"
+                />
+              </div>
+            ) : (
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <Button variant="outline" size="icon" className="h-8 w-8 rounded-full" onClick={() => setOffset((o) => o - 1)}>
+                    <ChevronLeft className="h-4 w-4" />
+                  </Button>
+                  <span className="text-xs font-semibold text-muted-foreground">
+                    {formatDateItalian(startDate)} – {formatDateItalian(endDate)}
+                  </span>
+                  <Button variant="outline" size="icon" className="h-8 w-8 rounded-full" onClick={() => setOffset((o) => o + 1)}>
+                    <ChevronRight className="h-4 w-4" />
+                  </Button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPeriod('month')
+                    setOffset(-1)
+                  }}
+                  className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-semibold transition-all active:scale-95 ${
+                    period === 'month' && offset === -1
+                      ? 'bg-primary text-primary-foreground shadow-sm'
+                      : 'border border-border/80 bg-card text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  Mese scorso
+                </button>
+              </div>
+            )}
+            <Select
+              value={filter}
+              onChange={(nextFilter) => {
+                setFilter(nextFilter)
+                if (nextFilter.startsWith('j:')) {
+                  const j = getJob(nextFilter.slice(2))
+                  setCustomPdfTitle(j.client ? `Foglio presenze - ${j.name} - ${j.client}` : `Foglio presenze - ${j.name}`)
+                } else if (nextFilter.startsWith('c:')) {
+                  setCustomPdfTitle(`Foglio presenze - ${nextFilter.slice(2)}`)
+                } else {
+                  setCustomPdfTitle('Foglio presenze')
+                }
+              }}
+              options={[
+                { value: 'all', label: 'Tutti i lavori' },
+                ...jobs.map((j) => ({ value: `j:${j.id}`, label: `${j.name} ${j.client ? `· ${j.client}` : ''}` })),
+                ...uniqueClients.map((c) => ({ value: `c:${c}`, label: `Cliente: ${c}` })),
+              ]}
+            />
+            <label className="flex cursor-pointer items-center justify-between gap-3 pt-1 text-xs font-medium text-foreground">
+              <span>Solo ore ancora da pagare</span>
+              <input
+                type="checkbox"
+                checked={onlyUnpaid}
+                onChange={(event) => {
+                  const checked = event.target.checked
+                  setOnlyUnpaid(checked)
+                  localStorage.setItem('workflow-report-only-unpaid', String(checked))
+                }}
+                className="sr-only"
+              />
+              <span className="ios-switch-track" aria-hidden="true"><span className="ios-switch-thumb" /></span>
+            </label>
+          </CardContent>
+        </Card>
+
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => applyPdfPreset('full')}
+            className={`rounded-[14px] border px-3 py-2.5 text-left text-xs transition-all active:scale-[0.98] ${
+              pdfOptions.showAmount ? 'border-primary bg-primary/10 text-foreground' : 'border-border/80 bg-card text-muted-foreground'
+            }`}
+          >
+            <span className="block font-bold">Con importi</span>
+            <span className="text-[10px] opacity-80">Compensi e stato pagamenti</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => applyPdfPreset('timesheet')}
+            className={`rounded-[14px] border px-3 py-2.5 text-left text-xs transition-all active:scale-[0.98] ${
+              !pdfOptions.showAmount ? 'border-primary bg-primary/10 text-foreground' : 'border-border/80 bg-card text-muted-foreground'
+            }`}
+          >
+            <span className="block font-bold">Foglio presenze</span>
+            <span className="text-[10px] opacity-80">Solo ore e firme (senza €)</span>
+          </button>
+        </div>
+
+        <Card>
+          <CardContent className="space-y-3 p-4">
+            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Intestazione</p>
+            <label className="block text-xs font-semibold text-muted-foreground">
+              Titolo documento
+              <Input className="mt-1" value={customPdfTitle} onChange={(e) => setCustomPdfTitle(e.target.value)} placeholder="Foglio presenze - Lavoro - Cliente" />
+            </label>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <label className="block text-xs font-semibold text-muted-foreground">
+                Da (i tuoi dati, opzionale)
+                <Input className="mt-1" value={pdfOptions.issuer} onChange={(e) => updatePdfOption('issuer', e.target.value)} placeholder="Es. Mario Rossi · CF" />
+              </label>
+              <label className="block text-xs font-semibold text-muted-foreground">
+                A (datore / cliente, opzionale)
+                <Input className="mt-1" value={pdfOptions.recipient} onChange={(e) => updatePdfOption('recipient', e.target.value)} placeholder="Es. Spett.le ASD Pieris" />
+              </label>
+            </div>
+            <div>
+              <p className="mb-1.5 text-xs font-semibold text-muted-foreground">Colore accento PDF</p>
+              <div className="flex gap-2">
+                {['#267491', '#287c68', '#334155', '#111827'].map((color) => (
+                  <button
+                    key={color}
+                    type="button"
+                    onClick={() => updatePdfOption('accentColor', color)}
+                    className={`h-8 w-8 rounded-full border-2 transition-transform ${pdfOptions.accentColor === color ? 'scale-110 border-foreground' : 'border-transparent'}`}
+                    style={{ backgroundColor: color }}
+                    aria-label={`Colore PDF ${color}`}
+                  />
+                ))}
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardContent className="divide-y divide-border/60 px-4 py-1">
+            {([
+              ['showAmount', 'Mostra importi e compensi (€)'],
+              ['showJob', 'Mostra colonna Attività / Lavoro'],
+              ['showTimeRange', 'Mostra orario (inizio – fine)'],
+              ['showWeekday', 'Mostra giorno della settimana'],
+              ['showOvertime', 'Colonna Straordinari separata'],
+              ['showNotes', 'Mostra colonna Note'],
+              ['showPaymentStatus', 'Mostra stato e data pagamento'],
+              ['showTotals', 'Mostra riquadro totali in fondo'],
+              ['showSignatures', 'Mostra spazio per firme'],
+              ['showPeriod', 'Mostra periodo sotto al titolo'],
+              ['showGeneratedDate', 'Mostra data di generazione'],
+            ] as const).map(([key, label]) => (
+              <label key={key} className="flex cursor-pointer items-center justify-between gap-3 py-2.5 text-xs font-medium text-foreground">
+                <span>{label}</span>
+                <input
+                  type="checkbox"
+                  checked={pdfOptions[key]}
+                  onChange={(event) => updatePdfOption(key, event.target.checked)}
+                  className="sr-only"
+                />
+                <span className="ios-switch-track" aria-hidden="true"><span className="ios-switch-thumb" /></span>
+              </label>
+            ))}
+            {pdfOptions.showAmount && (
+              <label className="flex cursor-pointer items-center justify-between gap-3 py-2.5 text-xs font-medium text-foreground">
+                <span>Mostra colonna Tariffa oraria</span>
+                <input
+                  type="checkbox"
+                  checked={pdfOptions.showRate}
+                  onChange={(event) => updatePdfOption('showRate', event.target.checked)}
+                  className="sr-only"
+                />
+                <span className="ios-switch-track" aria-hidden="true"><span className="ios-switch-thumb" /></span>
+              </label>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardContent className="p-4">
+            <label className="block text-xs font-semibold text-muted-foreground">
+              Nota a piè di pagina (opzionale)
+              <Input className="mt-1" value={pdfOptions.footerNote} onChange={(e) => updatePdfOption('footerNote', e.target.value)} placeholder="Es. IBAN, note o riferimenti" />
+            </label>
+          </CardContent>
+        </Card>
+
+        {filteredEntries.length === 0 && (
+          <div className="rounded-[14px] border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-500">
+            Nessuna ora corrisponde ai filtri attuali ({formatDateItalian(startDate)} – {formatDateItalian(endDate)}{onlyUnpaid ? ', solo ore da pagare' : ''}). Torna indietro e cambia periodo o disattiva «Solo ore ancora da pagare».
+          </div>
+        )}
+
+        <Button className="w-full" onClick={handleExportPdf} disabled={filteredEntries.length === 0}>
+          <FileText className="mr-2 h-4 w-4" /> Genera e scarica PDF
+        </Button>
+      </div>
+    )
+  }
+
   return (
-    <div className="view-enter space-y-4 pb-24">
-      <div className="grid grid-cols-2 gap-1 rounded-xl border border-border/70 bg-muted/40 p-1">
+    <div className="view-enter space-y-3.5 pb-24">
+      <div className="grid grid-cols-2 gap-1 rounded-[13px] bg-muted/60 p-1">
         {([
-          ['dashboard', 'Dashboard'],
           ['detail', 'Dettaglio'],
+          ['dashboard', 'Dashboard'],
         ] as const).map(([view, label]) => (
           <button
             key={view}
@@ -421,7 +972,7 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
               setReportView(view)
               localStorage.setItem('workflow-report-view', view)
             }}
-            className={`rounded-lg px-3 py-2 text-xs font-bold transition-all ${reportView === view ? 'bg-primary text-primary-foreground shadow-md' : 'text-muted-foreground hover:text-foreground'}`}
+            className={`rounded-[10px] px-3 py-2 text-xs font-semibold transition-all ${reportView === view ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
           >
             {label}
           </button>
@@ -628,348 +1179,11 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
             )}
           </div>
 
-          <div className="dashboard-legacy">
-          <div className="flex items-end justify-between">
-            <div>
-              <p className="text-sm text-muted-foreground">Riepilogo mensile</p>
-              <h2 className="text-2xl font-black capitalize">{dashboard.monthLabel}</h2>
-              <input
-                type="month"
-                aria-label="Seleziona mese dashboard"
-                value={`${new Date(new Date().setMonth(new Date().getMonth() + dashboardMonthOffset)).getFullYear()}-${String(new Date(new Date().setMonth(new Date().getMonth() + dashboardMonthOffset)).getMonth() + 1).padStart(2, '0')}`}
-                onChange={(event) => {
-                  const [year, month] = event.target.value.split('-').map(Number)
-                  if (!year || !month) return
-                  const now = new Date()
-                  const offset = (year - now.getFullYear()) * 12 + (month - 1 - now.getMonth())
-                  setDashboardMonthOffset(offset)
-                }}
-                className="dashboard-month-picker mt-2 h-10 w-full max-w-44 rounded-xl border border-border/90 bg-card px-3 text-xs font-bold text-foreground shadow-sm outline-none transition-colors"
-              />
-            </div>
-            <div className="flex items-center gap-1">
-              <Button
-                variant="outline"
-                size="icon"
-                className="h-9 w-9 rounded-xl"
-                onClick={() => setDashboardMonthOffset((offset) => offset - 1)}
-                aria-label="Mese precedente"
-              >
-                <ChevronLeft className="h-4 w-4" />
-              </Button>
-              <Button
-                variant="outline"
-                size="icon"
-                className="h-9 w-9 rounded-xl"
-                onClick={() => setDashboardMonthOffset((offset) => offset + 1)}
-                disabled={dashboardMonthOffset >= 0}
-                aria-label="Mese successivo"
-              >
-                <ChevronRight className="h-4 w-4" />
-              </Button>
-            </div>
-          </div>
-
-          <Card>
-            <CardContent className="p-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-xs font-semibold text-muted-foreground">Guadagno del mese</p>
-                  <p className="mt-1 text-3xl font-black text-success">{formatCurrency(dashboard.monthPay)}</p>
-                </div>
-                <WalletCards className="h-7 w-7 text-primary/70" />
-              </div>
-              <div className="mt-4 grid grid-cols-2 gap-2 text-xs">
-                <div className="rounded-xl bg-success/10 px-3 py-2">
-                  <p className="text-muted-foreground">Pagato</p>
-                  <p className="mt-1 font-black text-success">{formatCurrency(dashboard.paidPay)}</p>
-                </div>
-                <div className="rounded-xl bg-amber-500/10 px-3 py-2">
-                  <p className="text-muted-foreground">Da ricevere</p>
-                  <p className="mt-1 font-black text-amber-500">{formatCurrency(dashboard.outstandingPay)}</p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardContent className="p-4">
-              <div className="mb-3 flex items-center justify-between">
-                <p className="text-sm font-bold">Confronto mese precedente</p>
-                {dashboard.earningsVariation >= 0
-                  ? <TrendingUp className="h-4 w-4 text-success" />
-                  : <TrendingDown className="h-4 w-4 text-destructive" />}
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div className="rounded-xl bg-background/60 px-3 py-2.5">
-                  <p className="text-[10px] text-muted-foreground">Guadagno</p>
-                  <p className={`mt-1 text-lg font-black ${dashboard.earningsVariation >= 0 ? 'text-success' : 'text-destructive'}`}>
-                    {dashboard.earningsVariation >= 0 ? '+' : ''}{dashboard.earningsVariation.toFixed(1)}%
-                  </p>
-                </div>
-                <div className="rounded-xl bg-background/60 px-3 py-2.5">
-                  <p className="text-[10px] text-muted-foreground">Ore</p>
-                  <p className={`mt-1 text-lg font-black ${dashboard.hoursVariation >= 0 ? 'text-success' : 'text-destructive'}`}>
-                    {dashboard.hoursVariation >= 0 ? '+' : ''}{dashboard.hoursVariation.toFixed(1)}%
-                  </p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-
-          <div className="grid grid-cols-2 gap-3">
-            <Card>
-              <CardContent className="p-4">
-                <Clock3 className="h-4 w-4 text-primary" />
-                <p className="mt-3 text-2xl font-black">{formatDuration(dashboard.monthMinutes)}</p>
-                <p className="text-xs text-muted-foreground">ore lavorate</p>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="p-4">
-                <CalendarCheck className="h-4 w-4 text-primary" />
-                <p className="mt-3 text-2xl font-black">{dashboard.workdays}</p>
-                <p className="text-xs text-muted-foreground">giornate lavorate</p>
-              </CardContent>
-            </Card>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <Card>
-              <CardContent className="p-4">
-                <p className="text-xs text-muted-foreground">Media giornaliera</p>
-                <p className="mt-2 text-xl font-black">{dashboard.averageHoursPerDay.toFixed(1)} h</p>
-                <p className="mt-1 text-[11px] text-muted-foreground">nelle giornate lavorate</p>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="p-4">
-                <p className="text-xs text-muted-foreground">Media ultimi 3 mesi</p>
-                <p className="mt-2 text-xl font-black text-success">{formatCurrency(dashboard.forecastPay)}</p>
-                <p className="mt-1 text-[11px] text-muted-foreground">riferimento storico</p>
-              </CardContent>
-            </Card>
-          </div>
-
-          {(() => {
-            const selected = new Date(`${selectedCalendarDate}T12:00:00`)
-            const year = selected.getFullYear()
-            const month = selected.getMonth()
-            const firstDay = new Date(year, month, 1)
-            const startOffset = (firstDay.getDay() + 6) % 7
-            const daysInMonth = new Date(year, month + 1, 0).getDate()
-            const entriesByDate = new Map<string, typeof dashboard.monthEntries>()
-            dashboard.monthEntries.forEach((entry) => {
-              const dayEntries = entriesByDate.get(entry.date) ?? []
-              dayEntries.push(entry)
-              entriesByDate.set(entry.date, dayEntries)
-            })
-            const selectedEntries = entriesByDate.get(selectedCalendarDate) ?? []
-            const selectedMinutes = selectedEntries.reduce((sum, entry) => sum + entry.minutes + entry.overtimeMinutes, 0)
-            const selectedPay = selectedEntries.reduce((sum, entry) =>
-              sum + (entry.minutes / 60) * entry.rate + (entry.overtimeMinutes / 60) * (entry.overtimeRate || entry.rate),
-            0)
-            return (
-              <Card>
-                <CardContent className="p-4">
-                  <div className="mb-4 flex items-center justify-between">
-                    <div>
-                      <p className="text-sm font-bold">Calendario mensile</p>
-                      <p className="text-[11px] text-muted-foreground capitalize">
-                        {selected.toLocaleDateString('it-IT', { month: 'long', year: 'numeric' })}
-                      </p>
-                    </div>
-                    <CalendarCheck className="h-5 w-5 text-primary" />
-                  </div>
-                  <div className="dashboard-calendar-grid grid grid-cols-7 gap-1.5 text-center">
-                    {['L', 'M', 'M', 'G', 'V', 'S', 'D'].map((day, index) => (
-                      <span key={`${day}-${index}`} className="pb-1 text-[10px] font-bold text-muted-foreground">{day}</span>
-                    ))}
-                    {Array.from({ length: startOffset }, (_, index) => <span key={`empty-${index}`} />)}
-                    {Array.from({ length: daysInMonth }, (_, index) => {
-                      const day = index + 1
-                      const date = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
-                      const dayEntries = entriesByDate.get(date) ?? []
-                      const active = selectedCalendarDate === date
-                      const dayMinutes = dayEntries.reduce((sum, entry) => sum + entry.minutes + entry.overtimeMinutes, 0)
-                      const today = new Date()
-                      const isToday = date === `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
-                      return (
-                        <button
-                          key={date}
-                          type="button"
-                          onClick={() => setSelectedCalendarDate(date)}
-                          className={`relative flex aspect-square min-h-10 flex-col items-center justify-center rounded-[10px] text-xs font-semibold transition-[background-color,border-color,color,transform,box-shadow] duration-180 active:scale-95 ${
-                            active
-                              ? 'bg-primary text-primary-foreground shadow-[0_6px_16px_rgba(122,166,189,0.24)]'
-                              : isToday
-                                ? 'border border-primary/70 bg-primary/10 text-primary'
-                                : dayEntries.length
-                                  ? 'border border-primary/15 bg-primary/8 text-foreground'
-                                  : 'text-muted-foreground hover:bg-surface-raised'
-                          }`}
-                          aria-label={`${day}, ${dayEntries.length} registrazioni`}
-                        >
-                          <span>{day}</span>
-                          {dayMinutes > 0 && (
-                            <span className={`absolute bottom-1 h-1 w-1 rounded-full ${active ? 'bg-primary-foreground' : 'bg-primary'}`} />
-                          )}
-                        </button>
-                      )
-                    })}
-                  </div>
-                  <div className="mt-4 flex items-center justify-between rounded-2xl border border-border/80 bg-background/60 px-3.5 py-3">
-                    <div className="min-w-0">
-                      <p className="text-xs font-semibold">{selected.toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' })}</p>
-                      <p className="mt-0.5 text-[11px] text-muted-foreground">{selectedEntries.length} registrazioni · {formatDuration(selectedMinutes)}</p>
-                    </div>
-                    <div className="ml-3 flex shrink-0 items-center gap-2">
-                      <p className="text-sm font-black text-success">{formatCurrency(selectedPay)}</p>
-                      <button
-                        type="button"
-                        onClick={() => onAddForDate?.(selectedCalendarDate)}
-                        className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm transition-transform active:scale-95"
-                        aria-label={`Aggiungi attività il ${selected.toLocaleDateString('it-IT')}`}
-                      >
-                        +
-                      </button>
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-            )
-          })()}
-
-          <div className="grid grid-cols-2 gap-3">
-            {dashboard.topJob && (
-              <Card>
-                <CardContent className="p-4">
-                  <p className="text-xs text-muted-foreground">Lavoro principale</p>
-                  <p className="mt-2 truncate text-sm font-black">{dashboard.topJob.name}</p>
-                  <p className="mt-1 text-sm font-bold text-success">{formatCurrency(dashboard.topJob.amount)}</p>
-                </CardContent>
-              </Card>
-            )}
-            {dashboard.topClient && (
-              <Card>
-                <CardContent className="p-4">
-                  <p className="text-xs text-muted-foreground">Cliente più redditizio</p>
-                  <p className="mt-2 truncate text-sm font-black">{dashboard.topClient[0]}</p>
-                  <p className="mt-1 text-sm font-bold text-success">{formatCurrency(dashboard.topClient[1])}</p>
-                </CardContent>
-              </Card>
-            )}
-            {dashboard.bestMonth && (
-              <Card>
-                <CardContent className="p-4">
-                  <Award className="h-4 w-4 text-amber-500" />
-                  <p className="mt-2 text-xs text-muted-foreground">Mese migliore</p>
-                  <p className="mt-1 truncate text-sm font-black capitalize">{dashboard.bestMonth.label}</p>
-                  <p className="mt-1 text-sm font-bold text-success">{formatCurrency(dashboard.bestMonth.amount)}</p>
-                </CardContent>
-              </Card>
-            )}
-          </div>
-
-          <Card>
-            <CardContent className="p-4">
-              <div className="flex items-start gap-3">
-                <div className={`mt-0.5 h-2 w-2 shrink-0 rounded-full ${dashboard.earningsVariation >= 0 ? 'bg-success' : 'bg-destructive'}`} />
-                <div>
-                  <p className="text-sm font-bold">Andamento del mese</p>
-                  <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                    {dashboard.earningsVariation === 0
-                      ? 'Il guadagno è stabile rispetto al mese precedente.'
-                      : dashboard.earningsVariation > 0
-                        ? `Il guadagno è aumentato del ${dashboard.earningsVariation.toFixed(1)}% rispetto al mese precedente.`
-                        : `Il guadagno è diminuito del ${Math.abs(dashboard.earningsVariation).toFixed(1)}% rispetto al mese precedente.`}
-                  </p>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-
-          {dashboard.jobBreakdown.length > 0 && (
-            <Card>
-              <CardContent className="p-4">
-                <p className="text-sm font-bold">Ripartizione per lavoro</p>
-                <p className="mt-0.5 text-[11px] text-muted-foreground">Quota sul guadagno del mese</p>
-                <div className="mt-2 h-40 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Tooltip content={<JobChartTooltip />} isAnimationActive={false} />
-                      <Pie
-                        data={dashboard.jobBreakdown}
-                        dataKey="value"
-                        nameKey="name"
-                        cx="50%"
-                        cy="50%"
-                        innerRadius={36}
-                        outerRadius={60}
-                        paddingAngle={3}
-                        labelLine={false}
-                        activeShape={false}
-                        isAnimationActive
-                      >
-                        {dashboard.jobBreakdown.map((item) => (
-                          <Cell key={item.name} fill={item.color} />
-                        ))}
-                      </Pie>
-                    </PieChart>
-                  </ResponsiveContainer>
-                </div>
-              </CardContent>
-            </Card>
-          )}
-
-          {dashboard.weeklyData.length > 0 && (
-            <Card>
-              <CardContent className="p-4">
-                <p className="text-sm font-bold">Andamento settimanale</p>
-                <p className="mt-0.5 text-[11px] text-muted-foreground">Ore e guadagni mese corrente</p>
-                <div className="mt-4 space-y-3">
-                  {dashboard.weeklyData.map((week) => {
-                    const maxHours = Math.max(...dashboard.weeklyData.map((item) => item.hours), 1)
-                    const maxEarnings = Math.max(...dashboard.weeklyData.map((item) => item.earnings), 1)
-                    return (
-                      <div key={week.week} className="rounded-2xl border border-border/70 bg-background/40 p-3">
-                        <div className="mb-2 flex items-center justify-between">
-                          <p className="text-xs font-bold">{week.week}</p>
-                          <p className="text-xs font-black text-success">{formatCurrency(week.earnings)}</p>
-                        </div>
-                        <div className="space-y-1.5">
-                          <div>
-                            <div className="mb-1 flex justify-between text-[10px] text-muted-foreground">
-                              <span>Ore</span>
-                              <span className="font-semibold text-foreground">{week.hours.toFixed(1)} h</span>
-                            </div>
-                            <div className="h-2 overflow-hidden rounded-full bg-muted/40">
-                              <div className="h-full rounded-full bg-primary transition-[width] duration-700" style={{ width: `${(week.hours / maxHours) * 100}%` }} />
-                            </div>
-                          </div>
-                          <div>
-                            <div className="mb-1 flex justify-between text-[10px] text-muted-foreground">
-                              <span>Guadagno</span>
-                              <span className="font-semibold text-success">{formatCurrency(week.earnings)}</span>
-                            </div>
-                            <div className="h-2 overflow-hidden rounded-full bg-muted/40">
-                              <div className="h-full rounded-full bg-success transition-[width] duration-700" style={{ width: `${(week.earnings / maxEarnings) * 100}%` }} />
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              </CardContent>
-          </Card>
-        )}
-        </div>
           </div>
       ) : (
         <>
       {/* Selettore Periodo */}
-      <div className="grid grid-cols-4 gap-1 rounded-xl bg-muted/60 p-1">
+      <div className="grid grid-cols-4 gap-1 rounded-[13px] bg-muted/60 p-1">
         {[
           ['last7', '7 giorni'],
           ['last30', '30 giorni'],
@@ -986,8 +1200,8 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
               setPeriod(p as Period)
               setOffset(0)
             }}
-            className={`rounded-lg px-1 py-2 text-[11px] font-semibold whitespace-nowrap transition-all ${
-              period === p ? 'bg-primary text-primary-foreground shadow-md' : 'text-muted-foreground hover:text-foreground hover:bg-surface-raised'
+            className={`rounded-[10px] px-1 py-2 text-[11px] font-semibold whitespace-nowrap transition-all ${
+              period === p ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
             }`}
           >
             {label}
@@ -1002,26 +1216,72 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
             type="date"
             value={startDate}
             onChange={(e) => setCustomFrom(e.target.value)}
-            className="flex-1 bg-card border border-border rounded-xl px-3 py-2 text-xs"
+            className="flex-1 bg-card border border-border rounded-[12px] px-3 py-2 text-xs"
           />
           <input
             type="date"
             value={endDate}
             onChange={(e) => setCustomTo(e.target.value)}
-            className="flex-1 bg-card border border-border rounded-xl px-3 py-2 text-xs"
+            className="flex-1 bg-card border border-border rounded-[12px] px-3 py-2 text-xs"
           />
         </div>
       ) : (
-        <div className="flex items-center justify-between px-1">
-          <Button variant="outline" size="icon" className="h-8 w-8 rounded-lg" onClick={() => setOffset((o) => o - 1)}>
-            <ChevronLeft className="h-4 w-4" />
-          </Button>
-          <span className="text-xs font-medium text-muted-foreground">
-            {formatDateItalian(startDate)} – {formatDateItalian(endDate)}
-          </span>
-          <Button variant="outline" size="icon" className="h-8 w-8 rounded-lg" onClick={() => setOffset((o) => o + 1)}>
-            <ChevronRight className="h-4 w-4" />
-          </Button>
+        <div className="flex items-center justify-between gap-2 px-1">
+          <div className="flex items-center gap-1.5">
+            <Button variant="outline" size="icon" className="h-8 w-8 rounded-full" onClick={() => setOffset((o) => o - 1)}>
+              <ChevronLeft className="h-4 w-4" />
+            </Button>
+            <span className="text-xs font-semibold text-muted-foreground">
+              {formatDateItalian(startDate)} – {formatDateItalian(endDate)}
+            </span>
+            <Button variant="outline" size="icon" className="h-8 w-8 rounded-full" onClick={() => setOffset((o) => o + 1)}>
+              <ChevronRight className="h-4 w-4" />
+            </Button>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setPeriod('month')
+              setOffset(-1)
+            }}
+            className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-semibold transition-all active:scale-95 ${
+              period === 'month' && offset === -1
+                ? 'bg-primary text-primary-foreground shadow-sm'
+                : 'border border-border/80 bg-card text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            Mese scorso
+          </button>
+        </div>
+      )}
+
+      {/* Pillole rapide per cliente */}
+      {uniqueClients.length > 0 && (
+        <div className="flex gap-1.5 overflow-x-auto pb-1">
+          <button
+            type="button"
+            onClick={() => setFilter('all')}
+            className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all active:scale-95 ${
+              filter === 'all' ? 'bg-primary text-primary-foreground shadow-sm' : 'border border-border/80 bg-card text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            Tutti
+          </button>
+          {uniqueClients.map((client) => {
+            const active = filter === `c:${client}`
+            return (
+              <button
+                key={client}
+                type="button"
+                onClick={() => setFilter(`c:${client}`)}
+                className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all active:scale-95 ${
+                  active ? 'bg-primary text-primary-foreground shadow-sm' : 'border border-border/80 bg-card text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                {client}
+              </button>
+            )
+          })}
         </div>
       )}
 
@@ -1035,14 +1295,111 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
           ...uniqueClients.map((c) => ({ value: `c:${c}`, label: `Cliente: ${c}` })),
         ]}
       />
-      <label className="flex items-center gap-2 rounded-xl border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
-        <input type="checkbox" checked={onlyUnpaid} onChange={(event) => setOnlyUnpaid(event.target.checked)} className="h-5 w-5 shrink-0 accent-primary" />
-        Solo ore ancora da pagare
-      </label>
-      <label className="flex items-center gap-2 rounded-xl border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
-        <input type="checkbox" checked={groupSameName} onChange={(event) => setGroupSameName(event.target.checked)} className="h-5 w-5 shrink-0 accent-primary" />
-        Raggruppa nel riepilogo i lavori con lo stesso nome
-      </label>
+      <Card>
+        <CardContent className="divide-y divide-border/60 px-4 py-1">
+          <label className="flex cursor-pointer items-center justify-between gap-3 py-2.5 text-xs font-medium text-foreground">
+            <span>Solo ore ancora da pagare</span>
+            <input
+              type="checkbox"
+              checked={onlyUnpaid}
+              onChange={(event) => {
+                const checked = event.target.checked
+                setOnlyUnpaid(checked)
+                localStorage.setItem('workflow-report-only-unpaid', String(checked))
+              }}
+              className="sr-only"
+            />
+            <span className="ios-switch-track" aria-hidden="true"><span className="ios-switch-thumb" /></span>
+          </label>
+          <label className="flex cursor-pointer items-center justify-between gap-3 py-2.5 text-xs font-medium text-foreground">
+            <span>Raggruppa nel riepilogo i lavori con lo stesso nome</span>
+            <input
+              type="checkbox"
+              checked={groupSameName}
+              onChange={(event) => {
+                const checked = event.target.checked
+                setGroupSameName(checked)
+                localStorage.setItem('workflow-report-group-same-name', String(checked))
+              }}
+              className="sr-only"
+            />
+            <span className="ios-switch-track" aria-hidden="true"><span className="ios-switch-thumb" /></span>
+          </label>
+          <div className="py-2.5 space-y-2">
+            <label className="flex cursor-pointer items-center justify-between gap-3 text-xs font-medium text-foreground">
+              <span>Includi intestazione nel report</span>
+              <input
+                type="checkbox"
+                checked={includeHeader}
+                onChange={(event) => {
+                  const checked = event.target.checked
+                  setIncludeHeader(checked)
+                  localStorage.setItem('report_include_header', String(checked))
+                }}
+                className="sr-only"
+              />
+              <span className="ios-switch-track" aria-hidden="true"><span className="ios-switch-thumb" /></span>
+            </label>
+            {includeHeader && (
+              <div className="space-y-1 pt-1">
+                <Input
+                  id="report-header-template"
+                  aria-label="Intestazione del report"
+                  value={headerTemplate}
+                  onChange={(event) => {
+                    setHeaderTemplate(event.target.value)
+                    localStorage.setItem('report_header_template', event.target.value)
+                  }}
+                  placeholder="Riepilogo {cliente} · {periodo}"
+                  aria-describedby="report-header-hint"
+                />
+                <p id="report-header-hint" className="text-[11px] text-muted-foreground">
+                  Usa {'{cliente}'} e {'{periodo}'} nel testo iniziale.
+                </p>
+              </div>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Invio rapido diviso per cliente */}
+      {filter === 'all' && clientGroups.length > 0 && (
+        <Card>
+          <CardContent className="p-4">
+            <div className="mb-2.5 flex items-center justify-between">
+              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                {onlyUnpaid ? 'Da inviare per cliente' : 'Riepilogo per cliente'}
+              </p>
+              <span className="text-[11px] text-muted-foreground">{clientGroups.length} {clientGroups.length === 1 ? 'cliente' : 'clienti'}</span>
+            </div>
+            <div className="divide-y divide-border/60">
+              {clientGroups.map((group) => (
+                <div key={group.client} className="flex items-center justify-between gap-2 py-2.5 first:pt-1 last:pb-0">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-bold">{group.client}</p>
+                    <p className="text-[11px] text-muted-foreground">
+                      {formatDuration(group.minutes)} · {group.entries.length} {group.entries.length === 1 ? 'voce' : 'voci'} · <span className="font-semibold text-success">{formatCurrency(group.pay)}</span>
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {onlyUnpaid && onPayClient && group.pay > 0 && (
+                      <Button variant="outline" size="sm" className="h-8 rounded-full border-success/40 px-2.5 text-xs text-success hover:bg-success/10" onClick={() => onPayClient(group.client)} aria-label={`Segna pagate ${group.client}`}>
+                        <CheckCircle2 className="mr-1 h-3.5 w-3.5" /> Paga
+                      </Button>
+                    )}
+                    <Button variant="outline" size="sm" className="h-8 rounded-full px-2.5 text-xs" onClick={() => handleCopy(group.entries, group.client)} aria-label={`Copia report ${group.client}`}>
+                      <Copy className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button size="sm" className="h-8 rounded-full bg-[#25D366] px-3 text-xs font-semibold text-white hover:bg-[#20ba5a]" onClick={() => handleWhatsApp(group.entries, group.client)} aria-label={`Invia WhatsApp ${group.client}`}>
+                      <Share2 className="mr-1 h-3.5 w-3.5" /> Invia
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       {/* Scheda Totali */}
       <Card className="bg-card">
@@ -1197,78 +1554,134 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
 
       <Card>
         <CardContent className="space-y-2 p-4">
-          <label htmlFor="report-total-template" className="text-xs font-semibold text-muted-foreground">
-            Riga finale del report
-          </label>
-          <Input
-            id="report-total-template"
-            value={totalTemplate}
-            onChange={(event) => {
-              setTotalTemplate(event.target.value)
-              localStorage.setItem('report_total_template', event.target.value)
-            }}
-            placeholder="Totale: {ore} = {euro}"
-            aria-describedby="report-total-hint"
-          />
-          <p id="report-total-hint" className="text-[11px] text-muted-foreground">
-            Usa {'{ore}'} per le ore totali e {'{euro}'} per il compenso.
-          </p>
+          <div className="space-y-1.5">
+            <label htmlFor="report-total-template" className="text-xs font-semibold text-muted-foreground">
+              Riga finale del report
+            </label>
+            <Input
+              id="report-total-template"
+              value={totalTemplate}
+              onChange={(event) => {
+                setTotalTemplate(event.target.value)
+                localStorage.setItem('report_total_template', event.target.value)
+                localStorage.setItem('tpl_tot', event.target.value)
+              }}
+              placeholder="Totale: {ore} = {euro}"
+              aria-describedby="report-total-hint"
+            />
+            <p id="report-total-hint" className="text-[11px] text-muted-foreground">
+              Usa {'{ore}'} per le ore totali e {'{euro}'} per il compenso.
+            </p>
+          </div>
         </CardContent>
       </Card>
 
-      {/* Lista Voci nel Periodo */}
+      {/* Lista Voci nel Periodo (collapsable, chiusa di base) */}
       <Card>
-        <CardContent className="p-4 divide-y divide-border">
-          {filteredEntries.length === 0 ? (
-            <p className="text-xs text-center text-muted-foreground py-3">
-              {onlyUnpaid ? 'Nessuna ora da pagare nel periodo selezionato' : 'Nessuna ora nel periodo selezionato'}
-            </p>
-          ) : (
-            filteredEntries.map((e) => {
-              const j = getJob(e.jobId)
-              const d = new Date(e.date + 'T12:00:00')
-              return (
-                <div key={e.id} className="py-2.5 flex justify-between items-center text-xs">
-                  <div className="flex min-w-0 items-start gap-2">
-                    <div>
-                    <div className="font-semibold">
-                      {DAY_NAMES[d.getDay()]} {formatDateItalian(e.date)}
-                    </div>
-                    <div className="text-muted-foreground text-[11px]">
-                      {e.start}–{e.end} · {formatDuration(e.minutes)}{e.overtimeMinutes ? ` + ${formatDuration(e.overtimeMinutes)} extra` : ''} · {j.name}
-                      <span className="block text-muted-foreground/80">
-                        Tariffa: {formatCurrency(e.rate)}/h{e.overtimeMinutes ? ` · Extra: ${formatCurrency(e.overtimeRate || e.rate)}/h` : ''}
+        <CardContent className="p-4">
+          <button
+            type="button"
+            onClick={() => {
+              const next = !showEntriesList
+              setShowEntriesList(next)
+              localStorage.setItem('workflow-report-show-entries', String(next))
+            }}
+            aria-expanded={showEntriesList}
+            className="flex w-full items-center justify-between text-xs font-semibold text-foreground"
+          >
+            <span>Dettaglio voci ({filteredEntries.length})</span>
+            <ChevronDown className={`h-4 w-4 text-muted-foreground transition-transform duration-200 ${showEntriesList ? 'rotate-180' : ''}`} />
+          </button>
+          {showEntriesList && (
+            <div className="mt-3 divide-y divide-border border-t border-border/60 pt-1">
+              {filteredEntries.length === 0 ? (
+                <p className="text-xs text-center text-muted-foreground py-3">
+                  {onlyUnpaid ? 'Nessuna ora da pagare nel periodo selezionato' : 'Nessuna ora nel periodo selezionato'}
+                </p>
+              ) : (
+                filteredEntries.map((e) => {
+                  const j = getJob(e.jobId)
+                  const d = new Date(e.date + 'T12:00:00')
+                  const amount = getEntryAmount(e)
+                  return (
+                    <div key={e.id} className="py-2.5 flex justify-between items-center text-xs">
+                      <div className="flex min-w-0 items-start gap-2">
+                        <div>
+                          <div className="font-semibold">
+                            {DAY_NAMES[d.getDay()]} {formatDateItalian(e.date)}
+                          </div>
+                          <div className="text-muted-foreground text-[11px]">
+                            {e.start}–{e.end} · {formatDuration(e.minutes)}{e.overtimeMinutes ? ` + ${formatDuration(e.overtimeMinutes)} extra` : ''} · {j.name}
+                            <span className="block text-muted-foreground/80">
+                              {e.rate === 0 ? 'Non retribuito' : `Tariffa: ${formatCurrency(e.rate)}/h${e.overtimeMinutes ? ` · Extra: ${formatCurrency(e.overtimeRate || e.rate)}/h` : ''}`}
+                            </span>
+                            {e.note?.trim() && (
+                              <span className="mt-1 block border-l-2 border-primary/40 pl-2 italic text-muted-foreground">
+                                {e.note.trim()}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                      <span className={`font-bold text-sm ${amount === 0 ? 'text-muted-foreground text-xs' : 'text-success'}`}>
+                        {amount === 0 ? 'Non retribuito' : formatCurrency(amount)}
                       </span>
-                      {e.note?.trim() && (
-                        <span className="mt-1 block border-l-2 border-primary/40 pl-2 italic text-muted-foreground">
-                          {e.note.trim()}
-                        </span>
-                      )}
                     </div>
-                    </div>
-                  </div>
-                  <span className="font-bold text-success text-sm">
-                    {formatCurrency((e.minutes / 60) * e.rate + (e.overtimeMinutes / 60) * (e.overtimeRate || e.rate))}
-                  </span>
-                </div>
-              )
-            })
+                  )
+                })
+              )}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardContent className="p-4">
+          <button
+            type="button"
+            onClick={() => {
+              const next = !showMessagePreview
+              setShowMessagePreview(next)
+              localStorage.setItem('workflow-report-show-preview', String(next))
+            }}
+            aria-expanded={showMessagePreview}
+            className="flex w-full items-center justify-between text-xs font-semibold text-foreground"
+          >
+            <span>Anteprima messaggio</span>
+            <ChevronDown className={`h-4 w-4 text-muted-foreground transition-transform duration-200 ${showMessagePreview ? 'rotate-180' : ''}`} />
+          </button>
+          {showMessagePreview && (
+            <pre className="mt-3 max-h-60 overflow-auto whitespace-pre-wrap rounded-[13px] border border-border/70 bg-surface-raised/60 p-3 font-sans text-xs leading-relaxed text-foreground">
+              {filteredEntries.length === 0 ? 'Nessuna voce da includere nel messaggio.' : buildMessage(filteredEntries)}
+            </pre>
           )}
         </CardContent>
       </Card>
 
       {/* Azioni Rapide Condivisione */}
       <div className="grid grid-cols-[1fr_auto_auto] gap-2">
-        <Button className="flex-1 bg-[#25D366] hover:bg-[#20ba5a] text-white font-semibold flex items-center justify-center gap-2" onClick={handleWhatsApp}>
+        <Button className="flex-1 bg-[#25D366] hover:bg-[#20ba5a] text-white font-semibold flex items-center justify-center gap-2" onClick={() => handleWhatsApp()}>
           <Share2 className="h-4 w-4" /> Invia su WhatsApp
         </Button>
         <Button variant="outline" onClick={handleExportCsv} className="px-3" aria-label="Esporta report CSV">
           <Download className="h-4 w-4" />
         </Button>
-        <Button variant="outline" onClick={handleCopy} className="px-4">
+        <Button variant="outline" onClick={() => handleCopy()} className="px-4" aria-label="Copia report">
           <Copy className="h-4 w-4" />
         </Button>
       </div>
+
+      <Card>
+        <CardContent className="flex items-center justify-between gap-3 p-4">
+          <div className="min-w-0">
+            <p className="text-sm font-bold">Genera PDF / Foglio presenze</p>
+            <p className="text-[11px] text-muted-foreground">Personalizza colonne, firme e importi prima di stampare.</p>
+          </div>
+          <Button variant="outline" size="sm" className="shrink-0 rounded-full" onClick={openPdfPage} aria-label="Apri generatore PDF">
+            <FileText className="mr-1.5 h-4 w-4" /> Apri PDF
+          </Button>
+        </CardContent>
+      </Card>
         </>
       )}
     </div>

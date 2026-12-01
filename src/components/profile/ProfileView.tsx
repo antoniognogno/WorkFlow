@@ -2,17 +2,34 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useState } from 'react'
-import { UserRound, LogOut, Mail, Heart, BriefcaseBusiness, ClipboardList, ShieldCheck, Pencil, Check, Eye, EyeOff, KeyRound, ArrowLeft, ChevronRight, Target, RefreshCw } from 'lucide-react'
+import { UserRound, LogOut, Mail, Heart, BriefcaseBusiness, ClipboardList, ShieldCheck, Pencil, Check, Eye, EyeOff, KeyRound, ArrowLeft, ChevronRight, Target, RefreshCw, MessageSquareText } from 'lucide-react'
 import type { Theme } from '@/App'
 import { Select } from '@/components/ui/select'
 import { formatCurrency } from '@/lib/utils'
 import type { WorkGoals } from '@/lib/goals'
 import { PwaUpdatesView } from '@/components/pwa/PwaUpdateBanner'
+import { MessageView } from '@/components/message/MessageView'
 
 interface GoalJob {
   id: string
   name: string
   client: string
+}
+
+interface ProfileEntry {
+  id: string
+  jobId: string
+  date: string
+  start: string
+  end: string
+  minutes: number
+  rate: number
+  overtimeMinutes: number
+  overtimeRate: number
+}
+
+interface ProfileJob extends GoalJob {
+  rate: number
 }
 
 interface ProfileViewProps {
@@ -25,12 +42,14 @@ interface ProfileViewProps {
   onPasswordChange: (password: string) => Promise<void>
   goals: WorkGoals
   jobs: GoalJob[]
+  allJobs?: ProfileJob[]
+  allEntries?: ProfileEntry[]
   onGoalsChange: (goals: WorkGoals) => Promise<void>
   jobsCount: number
   entriesCount: number
 }
 
-export function ProfileView({ email, displayName, theme, onThemeChange, onSignOut, onDisplayNameChange, onPasswordChange, goals, jobs, onGoalsChange, jobsCount, entriesCount }: ProfileViewProps) {
+export function ProfileView({ email, displayName, theme, onThemeChange, onSignOut, onDisplayNameChange, onPasswordChange, goals, jobs, allJobs = [], allEntries = [], onGoalsChange, jobsCount, entriesCount }: ProfileViewProps) {
   const [name, setName] = useState(displayName)
   const [editingName, setEditingName] = useState(false)
   const [savingName, setSavingName] = useState(false)
@@ -40,6 +59,7 @@ export function ProfileView({ email, displayName, theme, onThemeChange, onSignOu
   const [confirmPassword, setConfirmPassword] = useState('')
   const [passwordView, setPasswordView] = useState(false)
   const [goalsView, setGoalsView] = useState(false)
+  const [messageView, setMessageView] = useState(false)
   const [updatesView, setUpdatesView] = useState(false)
   const [goalDraft, setGoalDraft] = useState<WorkGoals>(goals)
   const [savingGoals, setSavingGoals] = useState(false)
@@ -73,6 +93,21 @@ export function ProfileView({ email, displayName, theme, onThemeChange, onSignOu
       ),
     })
     setSavingGoals(false)
+  }
+
+  if (messageView) {
+    return (
+      <div className="view-enter space-y-4 pb-24">
+        <button type="button" onClick={() => setMessageView(false)} className="flex items-center gap-2 text-sm font-semibold text-muted-foreground transition-colors hover:text-foreground">
+          <ArrowLeft className="h-4 w-4" /> Profilo
+        </button>
+        <div>
+          <p className="text-sm text-muted-foreground">Personalizzazione</p>
+          <h2 className="text-2xl font-black">Formato messaggi</h2>
+        </div>
+        <MessageView jobs={allJobs} entries={allEntries} />
+      </div>
+    )
   }
 
   if (passwordView) {
@@ -259,6 +294,11 @@ export function ProfileView({ email, displayName, theme, onThemeChange, onSignOu
           <button type="button" onClick={() => setGoalsView(true)} className="flex w-full items-center gap-3 rounded-2xl border border-border/80 bg-background/50 p-3 text-left transition-colors hover:border-primary/40 hover:bg-surface-raised">
             <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary/10 text-primary"><Target className="h-4 w-4" /></span>
             <span className="flex-1"><span className="block text-sm font-semibold">Obiettivi</span><span className="block text-xs text-muted-foreground">{goalDraft.monthlyHours} ore · {formatCurrency(goalDraft.monthlyEarnings)} al mese</span></span>
+            <ChevronRight className="h-4 w-4 text-muted-foreground" />
+          </button>
+          <button type="button" onClick={() => setMessageView(true)} className="flex w-full items-center gap-3 rounded-2xl border border-border/80 bg-background/50 p-3 text-left transition-colors hover:border-primary/40 hover:bg-surface-raised">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary/10 text-primary"><MessageSquareText className="h-4 w-4" /></span>
+            <span className="flex-1"><span className="block text-sm font-semibold">Formato messaggi</span><span className="block text-xs text-muted-foreground">Personalizza righe e totali dei report</span></span>
             <ChevronRight className="h-4 w-4 text-muted-foreground" />
           </button>
           <Button variant="outline" className="w-full" onClick={onSignOut}>

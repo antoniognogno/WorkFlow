@@ -38,7 +38,7 @@ export const MessageView: React.FC<MessageViewProps> = ({ jobs, entries }) => {
     normalizeTemplate(localStorage.getItem('tpl_row') || '{giorno} {data}: {da}–{a} ({ore}) → {euro}')
   )
   const [totTemplate, setTotTemplate] = useState(
-    normalizeTemplate(localStorage.getItem('tpl_tot') || 'Totale: {ore} = {euro}')
+    normalizeTemplate(localStorage.getItem('tpl_tot') || localStorage.getItem('report_total_template') || 'Totale: {ore} = {euro}')
   )
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -51,6 +51,7 @@ export const MessageView: React.FC<MessageViewProps> = ({ jobs, entries }) => {
   const handleTotChange = (val: string) => {
     setTotTemplate(val)
     localStorage.setItem('tpl_tot', val)
+    localStorage.setItem('report_total_template', val)
   }
 
   const insertPlaceholder = (ph: string) => {

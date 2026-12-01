@@ -2,8 +2,26 @@ import React, { useState } from 'react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { formatCurrency, formatDateItalian, formatDateLongItalian, formatDuration, getPeriodRange } from '@/lib/utils'
-import { ArrowLeft, CalendarRange, CheckCircle2, ChevronDown, Pencil, ReceiptText, WalletCards } from 'lucide-react'
+import { ArrowLeft, CalendarRange, CheckCircle2, ChevronDown, Pencil, Plus, ReceiptText, Trash2, WalletCards } from 'lucide-react'
 import { Select } from '@/components/ui/select'
+import { Input } from '@/components/ui/input'
+
+interface PaymentAdvance {
+  id: string
+  client: string
+  amount: number
+  date: string
+  note: string
+}
+
+const loadAdvances = (): PaymentAdvance[] => {
+  try {
+    const raw = localStorage.getItem('workflow-payment-advances')
+    return raw ? (JSON.parse(raw) as PaymentAdvance[]) : []
+  } catch {
+    return []
+  }
+}
 
 interface Job {
   id: string
@@ -53,8 +71,16 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, onMar
   const [offset, setOffset] = useState(0)
   const [customFrom, setCustomFrom] = useState('')
   const [customTo, setCustomTo] = useState('')
+  const [clientFilter, setClientFilter] = useState(() => {
+    const requested = localStorage.getItem('workflow-payments-client')
+    if (requested) {
+      localStorage.removeItem('workflow-payments-client')
+      return requested
+    }
+    return 'all'
+  })
   const [selectedIds, setSelectedIds] = useState<string[]>([])
-  const [showPaid, setShowPaid] = useState(false)
+  const [showPaid, setShowPaid] = useState(() => localStorage.getItem('workflow-payments-show-paid') === 'true')
   const [paymentMethod, setPaymentMethod] = useState('')
   const [paymentDate, setPaymentDate] = useState(() => new Date().toISOString().slice(0, 10))
   const [paymentNote, setPaymentNote] = useState('')
@@ -70,6 +96,44 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, onMar
   const [editPaymentNote, setEditPaymentNote] = useState('')
   const [cancelPaymentId, setCancelPaymentId] = useState<string | null>(null)
   const [cancelConfirmation, setCancelConfirmation] = useState('')
+  const [advances, setAdvances] = useState<PaymentAdvance[]>(loadAdvances)
+  const [showAdvanceForm, setShowAdvanceForm] = useState(false)
+  const [advanceClient, setAdvanceClient] = useState('')
+  const [advanceAmount, setAdvanceAmount] = useState('')
+  const [advanceNote, setAdvanceNote] = useState('')
+
+  const saveAdvances = (next: PaymentAdvance[]) => {
+    setAdvances(next)
+    localStorage.setItem('workflow-payment-advances', JSON.stringify(next))
+  }
+
+  const availableAdvanceClients = Array.from(
+    new Set(jobs.map((job) => job.client || job.name).filter(Boolean)),
+  )
+
+  const addAdvance = (event: React.FormEvent) => {
+    event.preventDefault()
+    const amount = Number(advanceAmount)
+    const targetClient = advanceClient || (clientFilter !== 'all' ? clientFilter : availableAdvanceClients[0] || 'Generale')
+    if (!amount || amount <= 0) return
+    saveAdvances([
+      ...advances,
+      {
+        id: crypto.randomUUID(),
+        client: targetClient,
+        amount,
+        date: new Date().toISOString().slice(0, 10),
+        note: advanceNote.trim(),
+      },
+    ])
+    setAdvanceAmount('')
+    setAdvanceNote('')
+    setShowAdvanceForm(false)
+  }
+
+  const removeAdvance = (id: string) => {
+    saveAdvances(advances.filter((item) => item.id !== id))
+  }
 
   const [startDate, endDate] = period === 'last30'
     ? rollingRange(30)
@@ -80,6 +144,12 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, onMar
   const getJob = (id: string) => jobs.find((job) => job.id === id)
   const periodEntries = entries.filter((entry) => entry.date >= startDate && entry.date <= endDate)
   const unpaidEntries = periodEntries.filter((entry) => !entry.paid && amountFor(entry) > 0)
+  const unpaidClients = Array.from(new Set(
+    unpaidEntries.map((entry) => getJob(entry.jobId)?.client || '').filter(Boolean),
+  ))
+  const visibleUnpaidEntries = clientFilter === 'all'
+    ? unpaidEntries
+    : unpaidEntries.filter((entry) => (getJob(entry.jobId)?.client || '') === clientFilter)
   const paidEntries = periodEntries.filter((entry) => entry.paid)
   const allPaidEntries = [...entries]
     .filter((entry) => entry.paid)
@@ -309,7 +379,6 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, onMar
     )
   }
   const selectedEntries = unpaidEntries.filter((entry) => selectedIds.includes(entry.id))
-  const selectedJobIds = new Set(selectedEntries.map((entry) => entry.jobId))
   const selectedMinutes = selectedEntries.reduce((sum, entry) => sum + entry.minutes + entry.overtimeMinutes, 0)
   const selectedAmount = selectedEntries.reduce((sum, entry) => sum + amountFor(entry), 0)
   const currentMonth = new Date().toISOString().slice(0, 7)
@@ -318,7 +387,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, onMar
 
   const groupedEntries = (() => {
     const groups = new Map<string, Entry[]>()
-    unpaidEntries.forEach((entry) => groups.set(entry.jobId, [...(groups.get(entry.jobId) ?? []), entry]))
+    visibleUnpaidEntries.forEach((entry) => groups.set(entry.jobId, [...(groups.get(entry.jobId) ?? []), entry]))
     return [...groups.entries()].sort(([, first], [, second]) => second[0].date.localeCompare(first[0].date))
   })()
 
@@ -335,7 +404,11 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, onMar
   }
 
   const selectAll = () => {
-    setSelectedIds((current) => selectedEntries.length === unpaidEntries.length ? [] : [...new Set([...current, ...unpaidEntries.map((entry) => entry.id)])])
+    const visibleIds = visibleUnpaidEntries.map((entry) => entry.id)
+    const allVisibleSelected = visibleIds.length > 0 && visibleIds.every((id) => selectedIds.includes(id))
+    setSelectedIds((current) => allVisibleSelected
+      ? current.filter((id) => !visibleIds.includes(id))
+      : [...new Set([...current, ...visibleIds])])
   }
 
   const confirmPayment = async () => {
@@ -347,68 +420,45 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, onMar
     setShowPaymentDetails(false)
   }
 
+  const visibleGrossDue = visibleUnpaidEntries.reduce((sum, entry) => sum + amountFor(entry), 0)
+  const visibleAdvances = clientFilter === 'all'
+    ? advances
+    : advances.filter((item) => item.client === clientFilter)
+  const visibleAdvancesTotal = visibleAdvances.reduce((sum, item) => sum + item.amount, 0)
+  const visibleNetRemaining = Math.max(0, visibleGrossDue - visibleAdvancesTotal)
+  const totalAllAdvances = advances.reduce((sum, item) => sum + item.amount, 0)
+
   return (
-    <div className="space-y-4 pb-24">
-      <div>
-        <p className="text-sm text-muted-foreground">Incassi</p>
-        <h2 className="text-2xl font-black">Conferma pagamenti</h2>
-        <p className="mt-1 text-xs text-muted-foreground">Scegli cosa hai ricevuto e controlla il riepilogo prima di confermare.</p>
+    <div className="space-y-3.5 pb-24">
+      <div className="flex items-end justify-between">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Incassi</p>
+          <h2 className="text-2xl font-black tracking-tight">Pagamenti</h2>
+        </div>
+        <Button variant="outline" size="sm" className="rounded-full text-xs" onClick={() => setShowStatement(true)}>
+          <ReceiptText className="mr-1.5 h-3.5 w-3.5" /> Estratto conto
+        </Button>
       </div>
 
-      <div className="grid grid-cols-2 gap-3">
-        <Card><CardContent className="p-4"><p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Ricevuto questo mese</p><p className="mt-2 text-2xl font-black text-success">{formatCurrency(receivedThisMonth)}</p><p className="mt-1 text-[11px] text-muted-foreground">Pagamenti confermati</p></CardContent></Card>
-        <Card><CardContent className="p-4"><p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Da ricevere questo mese</p><p className="mt-2 text-2xl font-black text-primary">{formatCurrency(dueThisMonth)}</p><p className="mt-1 text-[11px] text-muted-foreground">In base alle ore registrate</p></CardContent></Card>
+      <div className="grid grid-cols-2 gap-2.5">
+        <Card><CardContent className="px-3.5 py-3"><p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Ricevuto</p><p className="mt-1 text-xl font-black text-success">{formatCurrency(receivedThisMonth)}</p><p className="mt-0.5 text-[10px] text-muted-foreground">Questo mese</p></CardContent></Card>
+        <Card><CardContent className="px-3.5 py-3"><p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Da ricevere</p><p className="mt-1 text-xl font-black text-primary">{formatCurrency(dueThisMonth)}</p><p className="mt-0.5 text-[10px] text-muted-foreground">{totalAllAdvances > 0 ? `Residuo: ${formatCurrency(Math.max(0, dueThisMonth - totalAllAdvances))}` : 'Questo mese'}</p></CardContent></Card>
       </div>
-
-      {(() => {
-        const monthTotal = receivedThisMonth + dueThisMonth
-        const paidPercent = monthTotal > 0 ? (receivedThisMonth / monthTotal) * 100 : 0
-        const topClient = (() => {
-          const totals = new Map<string, number>()
-          entries
-            .filter((entry) => entry.date.startsWith(currentMonth))
-            .forEach((entry) => {
-              const job = getJob(entry.jobId)
-              const name = job?.client || job?.name || 'Nessun cliente'
-              totals.set(name, (totals.get(name) ?? 0) + amountFor(entry))
-            })
-          return Array.from(totals.entries()).sort(([, first], [, second]) => second - first)[0]
-        })()
-        return (
-          <div className="grid grid-cols-2 gap-3">
-            <Card>
-              <CardContent className="p-4">
-                <p className="text-xs text-muted-foreground">Incasso completato</p>
-                <p className="mt-2 text-xl font-black text-success">{paidPercent.toFixed(0)}%</p>
-                <div className="mt-2 h-2 overflow-hidden rounded-full bg-muted/50">
-                  <div className="h-full rounded-full bg-success transition-[width] duration-700" style={{ width: `${paidPercent}%` }} />
-                </div>
-              </CardContent>
-            </Card>
-            {topClient && (
-              <Card>
-                <CardContent className="p-4">
-                  <p className="text-xs text-muted-foreground">Cliente più redditizio</p>
-                  <p className="mt-2 truncate text-sm font-black">{topClient[0]}</p>
-                  <p className="mt-1 text-sm font-bold text-success">{formatCurrency(topClient[1])}</p>
-                </CardContent>
-              </Card>
-            )}
-          </div>
-        )
-      })()}
 
       <Card className="border-primary/40">
-        <CardContent className="space-y-4 p-4">
-          <div className="flex items-start gap-3">
-            <div className="rounded-xl border border-primary/30 bg-card p-2 text-primary"><WalletCards className="h-5 w-5" /></div>
-            <div className="min-w-0">
-              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Stai confermando</p>
-              <p className="mt-1 text-3xl font-black text-primary">{formatCurrency(selectedAmount)}</p>
-              <p className="text-xs text-muted-foreground">
-                {selectedJobIds.size} {selectedJobIds.size === 1 ? 'lavoro' : 'lavori'} · {formatDuration(selectedMinutes)} · {selectedEntries.length} {selectedEntries.length === 1 ? 'voce' : 'voci'}
-              </p>
+        <CardContent className="space-y-3 p-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="rounded-2xl bg-primary/12 p-2.5 text-primary"><WalletCards className="h-5 w-5" /></div>
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Stai confermando</p>
+                <p className="text-2xl font-black text-primary">{formatCurrency(selectedAmount)}</p>
+              </div>
             </div>
+            <p className="text-right text-[11px] text-muted-foreground">
+              <span className="block font-semibold text-foreground">{selectedEntries.length} {selectedEntries.length === 1 ? 'voce' : 'voci'}</span>
+              {formatDuration(selectedMinutes)}
+            </p>
           </div>
           <Button className="w-full" disabled={selectedEntries.length === 0} onClick={() => void confirmPayment()}>
             <CheckCircle2 className="mr-2 h-4 w-4" /> Conferma come pagato
@@ -416,7 +466,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, onMar
           <button type="button" onClick={() => setShowPaymentDetails((value) => !value)} className="mx-auto block text-xs font-semibold text-primary">
             {showPaymentDetails ? 'Nascondi dettagli facoltativi' : 'Aggiungi dettagli facoltativi'}
           </button>
-          {showPaymentDetails && <div className="space-y-3 rounded-xl border border-border bg-muted/30 p-3">
+          {showPaymentDetails && <div className="space-y-3 rounded-[14px] border border-border/70 bg-surface-raised/50 p-3">
             <label className="block text-xs text-muted-foreground">Data pagamento
               <input type="date" value={paymentDate} onChange={(event) => setPaymentDate(event.target.value)} className="select-modern mt-1" />
             </label>
@@ -427,40 +477,78 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, onMar
               <input type="text" value={paymentNote} onChange={(event) => setPaymentNote(event.target.value)} placeholder="Es. ricevuta, CRO, nota cliente" className="select-modern mt-1" maxLength={120} />
             </label>
           </div>}
-          <p className="text-center text-[11px] text-muted-foreground">Puoi modificare la selezione qui sotto prima della conferma.</p>
         </CardContent>
       </Card>
 
-      <Card>
-        <CardContent className="space-y-3 p-4">
-          <div className="flex items-center gap-2"><CalendarRange className="h-4 w-4 text-primary" /><p className="text-sm font-bold">Periodo</p></div>
-          <div className="grid grid-cols-4 gap-1 rounded-xl bg-muted/60 p-1">
-            {([['last30', '30 giorni'], ['month', 'Mese'], ['quarter', 'Trim.'], ['custom', 'Date']] as const).map(([value, label]) => (
-              <button key={value} type="button" onClick={() => { setPeriod(value); setOffset(0) }} className={`rounded-lg px-1 py-2 text-[11px] font-semibold ${period === value ? 'bg-primary text-primary-foreground shadow-md' : 'text-muted-foreground hover:bg-surface-raised hover:text-foreground'}`}>
-                {label}
-              </button>
-            ))}
+      <div className="space-y-2">
+        <div className="grid grid-cols-4 gap-1 rounded-[13px] bg-muted/60 p-1">
+          {([['last30', '30 giorni'], ['month', 'Mese'], ['quarter', 'Trim.'], ['custom', 'Date']] as const).map(([value, label]) => (
+            <button key={value} type="button" onClick={() => { setPeriod(value); setOffset(0) }} className={`rounded-[10px] px-1 py-1.5 text-[11px] font-semibold transition-all ${period === value ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}>
+              {label}
+            </button>
+          ))}
+        </div>
+        {period === 'custom' ? (
+          <div className="flex gap-2">
+            <input type="date" value={customFrom} onChange={(event) => setCustomFrom(event.target.value)} className="min-w-0 flex-1 rounded-[12px] border border-border bg-card px-3 py-2 text-xs" aria-label="Data iniziale" />
+            <input type="date" value={customTo} onChange={(event) => setCustomTo(event.target.value)} className="min-w-0 flex-1 rounded-[12px] border border-border bg-card px-3 py-2 text-xs" aria-label="Data finale" />
           </div>
-          {period === 'custom' ? (
-            <div className="flex gap-2">
-              <input type="date" value={customFrom} onChange={(event) => setCustomFrom(event.target.value)} className="min-w-0 flex-1 rounded-xl border border-border bg-card px-3 py-2 text-xs" aria-label="Data iniziale" />
-              <input type="date" value={customTo} onChange={(event) => setCustomTo(event.target.value)} className="min-w-0 flex-1 rounded-xl border border-border bg-card px-3 py-2 text-xs" aria-label="Data finale" />
+        ) : (
+          <div className="flex items-center justify-between gap-2 px-1 text-xs text-muted-foreground">
+            <div className="flex items-center gap-1">
+              <button type="button" onClick={() => setOffset((value) => value - 1)} className="rounded-lg px-2 py-1 hover:bg-muted/50" aria-label="Periodo precedente">←</button>
+              <span className="font-medium">{formatDateItalian(startDate)} – {formatDateItalian(endDate)}</span>
+              <button type="button" onClick={() => setOffset((value) => value + 1)} className="rounded-lg px-2 py-1 hover:bg-muted/50" aria-label="Periodo successivo">→</button>
             </div>
-          ) : (
-            <div className="flex items-center justify-between text-xs text-muted-foreground">
-              <button type="button" onClick={() => setOffset((value) => value - 1)} aria-label="Periodo precedente">←</button>
-              <span>{formatDateItalian(startDate)} – {formatDateItalian(endDate)}</span>
-              <button type="button" onClick={() => setOffset((value) => value + 1)} aria-label="Periodo successivo">→</button>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+            <button
+              type="button"
+              onClick={() => {
+                setPeriod('month')
+                setOffset(-1)
+              }}
+              className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-semibold transition-all active:scale-95 ${
+                period === 'month' && offset === -1
+                  ? 'bg-primary text-primary-foreground shadow-sm'
+                  : 'border border-border/80 bg-card text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              Mese scorso
+            </button>
+          </div>
+        )}
+      </div>
+
+      {unpaidClients.length > 0 && (
+        <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+          <button
+            type="button"
+            onClick={() => setClientFilter('all')}
+            className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all active:scale-95 ${
+              clientFilter === 'all' ? 'bg-primary text-primary-foreground shadow-sm' : 'border border-border/80 bg-card text-muted-foreground hover:text-foreground'
+            }`}
+          >
+            Tutti
+          </button>
+          {unpaidClients.map((client) => (
+            <button
+              key={client}
+              type="button"
+              onClick={() => setClientFilter(client)}
+              className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all active:scale-95 ${
+                clientFilter === client ? 'bg-primary text-primary-foreground shadow-sm' : 'border border-border/80 bg-card text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              {client}
+            </button>
+          ))}
+        </div>
+      )}
 
       <Card>
         <CardContent className="p-4">
           <div className="mb-3 flex items-center justify-between">
-            <div><p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Da pagare</p><p className="text-sm text-muted-foreground">{unpaidEntries.length} voci nel periodo</p></div>
-          <button type="button" onClick={selectAll} className="text-xs font-semibold text-primary">{selectedEntries.length === unpaidEntries.length && unpaidEntries.length > 0 ? 'Deseleziona' : 'Seleziona tutte'}</button>
+            <div><p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Da pagare</p><p className="text-xs text-muted-foreground">{visibleUnpaidEntries.length} voci nel periodo</p></div>
+            <button type="button" onClick={selectAll} className="rounded-full bg-primary/10 px-3 py-1 text-xs font-semibold text-primary active:scale-95">{visibleUnpaidEntries.length > 0 && visibleUnpaidEntries.every((entry) => selectedIds.includes(entry.id)) ? 'Deseleziona' : 'Seleziona tutte'}</button>
           </div>
           {groupedEntries.length === 0 ? <p className="py-6 text-center text-sm text-muted-foreground">Nessun pagamento da confermare nel periodo.</p> : (
             <div className="space-y-3">
@@ -468,16 +556,16 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, onMar
                 const job = getJob(jobId)
                 const jobSelected = jobEntries.filter((entry) => selectedIds.includes(entry.id))
                 return (
-                  <div key={jobId} className="rounded-xl border border-border">
+                  <div key={jobId} className="overflow-hidden rounded-[16px] border border-border/70 bg-surface-raised/35">
                     <div className="flex w-full items-center gap-3 p-3 text-left">
-                      <input type="checkbox" checked={jobSelected.length === jobEntries.length} onChange={() => toggleJob(jobEntries)} className="h-4 w-4 accent-primary" aria-label={`Seleziona ${job?.name ?? 'lavoro'}`} />
+                      <input type="checkbox" checked={jobSelected.length === jobEntries.length} onChange={() => toggleJob(jobEntries)} className="h-5 w-5 accent-primary" aria-label={`Seleziona ${job?.name ?? 'lavoro'}`} />
                       <span className="min-w-0 flex-1"><span className="block truncate text-sm font-bold">{job?.name ?? 'Lavoro'}</span><span className="block text-xs text-muted-foreground">{job?.client || 'Nessun cliente'} · {jobSelected.length}/{jobEntries.length} selezionate</span></span>
                       <span className="text-sm font-bold">{formatCurrency(jobEntries.reduce((sum, entry) => sum + amountFor(entry), 0))}</span>
                     </div>
-                    <div className="border-t border-border px-3">
+                    <div className="border-t border-border/60 bg-card/60 px-3">
                       {jobEntries.map((entry) => (
-                        <label key={entry.id} className="flex cursor-pointer items-center gap-3 border-b border-border/60 py-2.5 last:border-0">
-                          <input type="checkbox" checked={selectedIds.includes(entry.id)} onChange={() => toggleEntry(entry.id)} className="h-4 w-4 accent-primary" />
+                        <label key={entry.id} className="flex cursor-pointer items-center gap-3 border-b border-border/50 py-2.5 last:border-0">
+                          <input type="checkbox" checked={selectedIds.includes(entry.id)} onChange={() => toggleEntry(entry.id)} className="h-5 w-5 accent-primary" />
                           <span className="min-w-0 flex-1"><span className="block text-xs font-semibold">{formatDateLongItalian(entry.date)} · {entry.start}–{entry.end}</span><span className="text-[11px] text-muted-foreground">{formatDuration(entry.minutes + entry.overtimeMinutes)}</span></span>
                           <span className="text-xs font-bold">{formatCurrency(amountFor(entry))}</span>
                         </label>
@@ -491,19 +579,85 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, onMar
         </CardContent>
       </Card>
 
+      <Card>
+        <CardContent className="space-y-3 p-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Acconti e parziali</p>
+              <p className="text-xs text-muted-foreground">
+                Residuo da incassare: <strong className="text-foreground">{formatCurrency(visibleNetRemaining)}</strong>
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowAdvanceForm((value) => !value)}
+              className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-3 py-1 text-xs font-semibold text-primary active:scale-95"
+            >
+              <Plus className="h-3.5 w-3.5" /> {showAdvanceForm ? 'Chiudi' : 'Acconto'}
+            </button>
+          </div>
+          {showAdvanceForm && (
+            <form onSubmit={addAdvance} className="space-y-2 rounded-[14px] border border-border/70 bg-surface-raised/50 p-3">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <Select
+                  value={advanceClient || (clientFilter !== 'all' ? clientFilter : availableAdvanceClients[0] || '')}
+                  onChange={setAdvanceClient}
+                  options={
+                    availableAdvanceClients.length > 0
+                      ? availableAdvanceClients.map((client) => ({ value: client, label: client }))
+                      : [{ value: 'Generale', label: 'Generale' }]
+                  }
+                />
+                <Input
+                  type="number"
+                  inputMode="decimal"
+                  min="0.5"
+                  step="0.5"
+                  value={advanceAmount}
+                  onChange={(e) => setAdvanceAmount(e.target.value)}
+                  placeholder="Importo €"
+                  aria-label="Importo acconto"
+                  required
+                />
+              </div>
+              <div className="flex gap-2">
+                <Input
+                  value={advanceNote}
+                  onChange={(e) => setAdvanceNote(e.target.value)}
+                  placeholder="Nota (facoltativa)"
+                  aria-label="Nota acconto"
+                />
+                <Button type="submit" size="sm" className="shrink-0">Salva acconto</Button>
+              </div>
+            </form>
+          )}
+          {visibleAdvances.length > 0 && (
+            <div className="divide-y divide-border/60 rounded-[14px] border border-border/60 bg-surface-raised/35 px-3">
+              {visibleAdvances.map((adv) => (
+                <div key={adv.id} className="flex items-center justify-between gap-2 py-2 text-xs">
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold">{adv.client} · <span className="text-success">-{formatCurrency(adv.amount)}</span></p>
+                    <p className="text-[11px] text-muted-foreground">{formatDateItalian(adv.date)}{adv.note ? ` · ${adv.note}` : ''}</p>
+                  </div>
+                  <button type="button" onClick={() => removeAdvance(adv.id)} className="p-1 text-muted-foreground hover:text-destructive" aria-label={`Rimuovi acconto ${adv.client}`}>
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
       {paidEntries.length > 0 && <Card>
         <CardContent className="p-4">
-          <button type="button" onClick={() => setShowPaid((value) => !value)} className="flex w-full items-center justify-between text-sm font-bold">
+          <button type="button" onClick={() => { const next = !showPaid; setShowPaid(next); localStorage.setItem('workflow-payments-show-paid', String(next)) }} className="flex w-full items-center justify-between text-sm font-bold">
             <span className="flex items-center gap-2"><CheckCircle2 className="h-4 w-4 text-success" /> Già pagati ({paidEntries.length})</span>
             <ChevronDown className={`h-4 w-4 text-muted-foreground transition-transform ${showPaid ? 'rotate-180' : ''}`} />
           </button>
-          {showPaid && <div className="mt-3 space-y-2 border-t border-border pt-3">{paidEntries.map(renderPaidEntry)}</div>}
+          {showPaid && <div className="mt-3 space-y-2 border-t border-border/60 pt-3">{paidEntries.map(renderPaidEntry)}</div>}
         </CardContent>
       </Card>}
-
-      <Button variant="outline" className="w-full" onClick={() => setShowStatement(true)}>
-        <ReceiptText className="mr-2 h-4 w-4" /> Apri estratto conto
-      </Button>
     </div>
   )
 }

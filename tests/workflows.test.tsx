@@ -175,11 +175,15 @@ describe('main user workflows', () => {
     expect(screen.queryByText(/60,00/)).not.toBeInTheDocument()
     expect(screen.getAllByText(/30,00/).length).toBeGreaterThan(0)
 
-    await user.click(screen.getAllByRole('button').find((btn) => btn.querySelector('svg.lucide-copy'))!)
+    await user.click(screen.getByRole('button', { name: 'Copia report' }))
     expect(writeText).toHaveBeenCalledTimes(1)
     const copiedMessage = writeText.mock.calls[0][0] as string
     expect(copiedMessage).toContain('16:00–18:00')
     expect(copiedMessage).not.toContain('09:00–11:00')
+
+    await user.click(screen.getByRole('button', { name: 'Copia report Martina' }))
+    expect(writeText).toHaveBeenCalledTimes(2)
+    expect(writeText.mock.calls[1][0]).toContain('16:00–18:00')
 
     await user.click(onlyUnpaidCheckbox)
     expect(screen.getAllByText(/60,00/).length).toBeGreaterThan(0)
@@ -200,5 +204,16 @@ describe('main user workflows', () => {
     const volunteerEntry = { ...entry, id: 'entry-vol', jobId: 'job-vol', rate: 0, overtimeRate: 0, paid: false }
     render(<PaymentsView jobs={[volunteerJob]} entries={[volunteerEntry]} onMarkEntriesPaid={noopAsync} onUpdatePayment={noopAsync} onCancelPayment={noopAsync} />)
     expect(screen.queryByRole('checkbox', { name: 'Seleziona Croce Rossa' })).not.toBeInTheDocument()
+  })
+
+  it('tracks partial advances and computes remaining amount due in PaymentsView', async () => {
+    const user = userEvent.setup()
+
+    render(<PaymentsView jobs={[job]} entries={[entry]} onMarkEntriesPaid={noopAsync} onUpdatePayment={noopAsync} onCancelPayment={noopAsync} />)
+    await user.click(screen.getByRole('button', { name: 'Acconto' }))
+    await user.type(screen.getByRole('spinbutton', { name: 'Importo acconto' }), '10')
+    await user.click(screen.getByRole('button', { name: 'Salva acconto' }))
+
+    expect(screen.getAllByText(/20,00/).length).toBeGreaterThan(0)
   })
 })

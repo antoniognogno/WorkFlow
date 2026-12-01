@@ -3,8 +3,37 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { calculateMinutes, formatCurrency, formatDateItalian, formatDuration } from '@/lib/utils'
-import { Archive, BriefcaseBusiness, ChevronDown, Clock3, Pencil, Plus, RotateCcw, Trash2, X } from 'lucide-react'
+import { Archive, BriefcaseBusiness, CalendarCheck, Check, ChevronDown, Clock3, Pencil, Plus, RotateCcw, Trash2, X } from 'lucide-react'
 import { Select } from '@/components/ui/select'
+import { toast } from 'sonner'
+
+interface RecurringShift {
+  id: string
+  jobId: string
+  weekday: number
+  start: string
+  end: string
+  breakMinutes: number
+}
+
+const WEEKDAY_OPTIONS = [
+  { value: '1', label: 'Lunedì' },
+  { value: '2', label: 'Martedì' },
+  { value: '3', label: 'Mercoledì' },
+  { value: '4', label: 'Giovedì' },
+  { value: '5', label: 'Venerdì' },
+  { value: '6', label: 'Sabato' },
+  { value: '0', label: 'Domenica' },
+]
+
+const loadRecurringShifts = (): RecurringShift[] => {
+  try {
+    const raw = localStorage.getItem('workflow-recurring-shifts')
+    return raw ? (JSON.parse(raw) as RecurringShift[]) : []
+  } catch {
+    return []
+  }
+}
 
 interface Job {
   id: string
@@ -107,6 +136,13 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   const [dateInput, setDateInput] = useState(formatDateInput(initialDate))
   const [trashConfirmation, setTrashConfirmation] = useState<{ type: 'restore' | 'delete'; entry: Entry } | null>(null)
   const [showNotes, setShowNotes] = useState(false)
+  const [recurringShifts, setRecurringShifts] = useState<RecurringShift[]>(loadRecurringShifts)
+  const [manageRecurring, setManageRecurring] = useState(false)
+  const [newShiftJobId, setNewShiftJobId] = useState(jobs[0]?.id ?? '')
+  const [newShiftWeekday, setNewShiftWeekday] = useState('1')
+  const [newShiftStart, setNewShiftStart] = useState('16:00')
+  const [newShiftEnd, setNewShiftEnd] = useState('18:00')
+  const [newShiftBreak, setNewShiftBreak] = useState('0')
   const selectedJob = jobs.find((job) => job.id === form.jobId)
   const sortedEntries = useMemo(() => [...entries].sort((a, b) => `${b.date}${b.start}`.localeCompare(`${a.date}${a.start}`)), [entries])
   const visibleEntries = showAll ? sortedEntries : sortedEntries.slice(0, 5)
@@ -156,6 +192,37 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     setNewJobUnpaid(false)
     setNewJobOvertime(false)
   }
+
+  const saveRecurringShifts = (next: RecurringShift[]) => {
+    setRecurringShifts(next)
+    localStorage.setItem('workflow-recurring-shifts', JSON.stringify(next))
+  }
+
+  const addRecurringShift = (event: React.FormEvent) => {
+    event.preventDefault()
+    const targetJobId = newShiftJobId || jobs[0]?.id
+    if (!targetJobId || calculateMinutes(newShiftStart, newShiftEnd) <= 0) return
+    saveRecurringShifts([
+      ...recurringShifts,
+      {
+        id: crypto.randomUUID(),
+        jobId: targetJobId,
+        weekday: Number(newShiftWeekday),
+        start: newShiftStart,
+        end: newShiftEnd,
+        breakMinutes: Math.max(0, Number(newShiftBreak) || 0),
+      },
+    ])
+    toast.success('Turno ricorrente aggiunto')
+  }
+
+  const removeRecurringShift = (id: string) => {
+    saveRecurringShifts(recurringShifts.filter((shift) => shift.id !== id))
+  }
+
+  const activeDate = normalizeDateInput(dateInput) ?? form.date
+  const activeWeekday = new Date(`${activeDate}T12:00:00`).getDay()
+  const dayShifts = recurringShifts.filter((shift) => shift.weekday === activeWeekday)
   const confirmTrashAction = async () => {
     if (!trashConfirmation) return
     if (trashConfirmation.type === 'restore') {
@@ -167,29 +234,54 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   }
 
   return (
-    <div className="space-y-4 pb-24">
-      <div><p className="text-sm text-muted-foreground">Panoramica</p><h2 className="text-2xl font-black">Le tue ore</h2></div>
-      <div className="grid gap-3 sm:grid-cols-2">
+    <div className="space-y-3.5 pb-24">
+      <div className="grid grid-cols-2 gap-2.5">
         <Card className="border-[#29445a] bg-[#12283a]">
-          <CardContent className="p-4">
-            <p className="text-xs font-semibold uppercase tracking-wide text-[#9bb6c8]">Questo mese</p>
-            <p className="mt-2 text-3xl font-black text-[#edf6fb]">{formatDuration(totalMinutes(monthEntries))}</p>
-            <p className="mt-1 text-lg font-bold text-[#9fd0bd]">{formatCurrency(totalPay(monthEntries))}</p>
+          <CardContent className="px-3.5 py-3">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-[#9bb6c8]">Questo mese</p>
+            <p className="mt-1 text-2xl font-black tracking-tight text-[#edf6fb]">{formatDuration(totalMinutes(monthEntries))}</p>
+            <p className="mt-0.5 text-sm font-bold text-[#9fd0bd]">{formatCurrency(totalPay(monthEntries))}</p>
           </CardContent>
         </Card>
         <Card className="border-[#51405b] bg-[#2a2432]">
-          <CardContent className="p-4">
-            <p className="text-xs font-semibold uppercase tracking-wide text-[#c2aecb]">Attività recenti</p>
-            <p className="mt-2 text-3xl font-black text-[#edf6fb]">{monthWorkdays}</p>
-            <p className="mt-1 text-xs text-[#c2aecb]">
-              {monthWorkdays === 1 ? 'giorno lavorato' : 'giorni lavorati'} · {monthEntries.length} {monthEntries.length === 1 ? 'registrazione' : 'registrazioni'} · {trashEntries.length} nel cestino
+          <CardContent className="px-3.5 py-3">
+            <p className="text-[11px] font-semibold uppercase tracking-wide text-[#c2aecb]">Attività</p>
+            <p className="mt-1 text-2xl font-black tracking-tight text-[#edf6fb]">{monthWorkdays} <span className="text-sm font-semibold text-[#c2aecb]">{monthWorkdays === 1 ? 'giorno' : 'giorni'}</span></p>
+            <p className="mt-0.5 text-[11px] text-[#c2aecb]">
+              {monthEntries.length} {monthEntries.length === 1 ? 'registrazione' : 'registrazioni'} · {trashEntries.length} cestino
             </p>
           </CardContent>
         </Card>
       </div>
 
       <Card><CardContent className="p-4">
-        <div className="mb-3 flex items-center gap-2"><Clock3 className="h-4 w-4 text-primary" /><h3 className="font-bold">{editingId ? 'Modifica registrazione' : 'Registra attività'}</h3>{editingId && <button type="button" className="ml-auto text-muted-foreground" onClick={() => { setEditingId(null); setShowNotes(false); setForm({ ...emptyForm, jobId: form.jobId, date: today }); setDateInput(formatDateInput(today)) }}><X className="h-4 w-4" /></button>}</div>
+        <div className="mb-3 flex items-center gap-2">
+          <Clock3 className="h-4 w-4 text-primary" />
+          <h3 className="text-[15px] font-bold tracking-tight">{editingId ? 'Modifica registrazione' : 'Registra attività'}</h3>
+          {!editingId && sortedEntries.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                const last = sortedEntries[0]
+                setForm({
+                  jobId: last.jobId,
+                  date: today,
+                  start: last.start,
+                  end: last.end,
+                  breakMinutes: String(last.breakMinutes),
+                  overtimeMinutes: String(last.overtimeMinutes),
+                  note: last.note ?? '',
+                })
+                setDateInput(formatDateInput(today))
+                setShowNotes(Boolean(last.note?.trim()))
+              }}
+              className="ml-auto inline-flex items-center gap-1 rounded-full bg-primary/12 px-2.5 py-1 text-[11px] font-semibold text-primary transition-transform active:scale-95"
+            >
+              <RotateCcw className="h-3 w-3" /> Ripeti ultima
+            </button>
+          )}
+          {editingId && <button type="button" className="ml-auto rounded-full p-1 text-muted-foreground hover:bg-muted/60" onClick={() => { setEditingId(null); setShowNotes(false); setForm({ ...emptyForm, jobId: form.jobId, date: today }); setDateInput(formatDateInput(today)) }}><X className="h-4 w-4" /></button>}
+        </div>
         <form onSubmit={submitEntry} className="space-y-3">
           <Select value={form.jobId} onChange={(value) => updateForm('jobId', value)} required options={[{ value: '', label: 'Scegli un lavoro' }, ...jobs.map((job) => ({ value: job.id, label: `${job.name}${job.client ? ` · ${job.client}` : ' · Nessun cliente'} · ${job.rate === 0 ? 'Non retribuito' : `${formatCurrency(job.rate)}/h`}` }))]} />
           <div className="grid grid-cols-2 gap-2">
@@ -197,11 +289,30 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
             <div className="grid min-w-0 grid-cols-2 gap-2"><Input type="text" inputMode="numeric" autoComplete="off" placeholder="Inizio (hh:mm)" aria-label="Orario di inizio" value={form.start} onChange={(event) => updateForm('start', event.target.value)} onBlur={() => { const normalized = normalizeTimeInput(form.start); if (normalized) updateForm('start', normalized) }} required /><Input type="text" inputMode="numeric" autoComplete="off" placeholder="Fine (hh:mm)" aria-label="Orario di fine" value={form.end} onChange={(event) => updateForm('end', event.target.value)} onBlur={() => { const normalized = normalizeTimeInput(form.end); if (normalized) updateForm('end', normalized) }} required /></div>
           </div>
           <div className="grid grid-cols-2 gap-2">
-            <label className="text-xs text-muted-foreground">Pausa / riposo (min)<Input className="mt-1" inputMode="numeric" type="number" min="0" step="5" value={form.breakMinutes} onChange={(event) => updateForm('breakMinutes', event.target.value)} /></label>
-            <label className="text-xs text-muted-foreground">Straordinari (min)<Input className="mt-1" inputMode="numeric" type="number" min="0" step="15" value={form.overtimeMinutes} onChange={(event) => updateForm('overtimeMinutes', event.target.value)} /></label>
+            <label className="text-xs font-medium text-muted-foreground">Pausa / riposo (min)<Input className="mt-1" inputMode="numeric" type="number" min="0" step="5" value={form.breakMinutes} onChange={(event) => updateForm('breakMinutes', event.target.value)} /></label>
+            <label className="text-xs font-medium text-muted-foreground">Straordinari (min)<Input className="mt-1" inputMode="numeric" type="number" min="0" step="15" value={form.overtimeMinutes} onChange={(event) => updateForm('overtimeMinutes', event.target.value)} /></label>
           </div>
           {selectedJob?.overtimeEnabled && <p className="text-xs text-muted-foreground">Straordinari pagati {selectedJob.overtimeMultiplier}× ({formatCurrency(selectedJob.rate * selectedJob.overtimeMultiplier)}/h)</p>}
-          {selectedJob?.presets.length ? <div className="flex flex-wrap gap-2">{selectedJob.presets.map((preset) => <button key={preset.id} type="button" onClick={() => setForm((current) => ({ ...current, start: preset.start, end: preset.end }))} className="rounded-lg border border-border bg-muted/60 px-3 py-1.5 text-xs font-semibold text-foreground hover:border-primary/50">{preset.start} – {preset.end}</button>)}</div> : null}
+          {selectedJob?.presets.length ? <div className="flex flex-wrap gap-1.5">{selectedJob.presets.map((preset) => <button key={preset.id} type="button" onClick={() => setForm((current) => ({ ...current, start: preset.start, end: preset.end }))} className="rounded-full border border-border/80 bg-surface-raised/70 px-3 py-1.5 text-xs font-semibold text-foreground transition-transform active:scale-95 hover:border-primary/50">{preset.start} – {preset.end}</button>)}</div> : null}
+          {(() => {
+            const startNorm = normalizeTimeInput(form.start)
+            const endNorm = normalizeTimeInput(form.end)
+            const rawMinutes = startNorm && endNorm ? calculateMinutes(startNorm, endNorm) : 0
+            const breakMin = Math.max(0, Number(form.breakMinutes) || 0)
+            const overtimeMin = Math.max(0, Number(form.overtimeMinutes) || 0)
+            const netMinutes = Math.max(0, rawMinutes - breakMin)
+            if (netMinutes <= 0 || !selectedJob) return null
+            const otRate = selectedJob.overtimeEnabled ? selectedJob.rate * selectedJob.overtimeMultiplier : selectedJob.rate
+            const previewPay = (netMinutes / 60) * selectedJob.rate + (overtimeMin / 60) * otRate
+            return (
+              <div className="flex items-center justify-between rounded-[13px] bg-surface-raised/70 px-3.5 py-2 text-xs">
+                <span className="font-medium text-muted-foreground">Anteprima</span>
+                <span className="font-bold text-foreground">
+                  {formatDuration(netMinutes + overtimeMin)} · {selectedJob.rate === 0 ? 'Non retribuito' : <span className="text-success">{formatCurrency(previewPay)}</span>}
+                </span>
+              </div>
+            )
+          })()}
           <div className="overflow-hidden rounded-xl border border-border bg-background/40">
             <button
               type="button"
@@ -238,6 +349,191 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
           <Button type="submit" className="w-full" disabled={!selectedJob}>{editingId ? 'Salva modifiche' : 'Registra ora'}</Button>
         </form>
       </CardContent></Card>
+
+      {(dayShifts.length > 0 || manageRecurring || jobs.length > 0) && (
+        <Card><CardContent className="p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <CalendarCheck className="h-4 w-4 text-primary" />
+              <div>
+                <p className="text-xs font-semibold text-muted-foreground">Turni ricorrenti</p>
+                <p className="text-sm font-bold">Agenda del giorno</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setManageRecurring((value) => !value)}
+              className="rounded-full bg-primary/10 px-3 py-1 text-xs font-semibold text-primary active:scale-95"
+            >
+              {manageRecurring ? 'Chiudi' : 'Gestisci'}
+            </button>
+          </div>
+          {dayShifts.length === 0 ? (
+            <p className="text-xs text-muted-foreground">Nessun turno fisso per questo giorno.</p>
+          ) : (
+            <div className="divide-y divide-border/60">
+              {dayShifts.map((shift) => {
+                const job = jobs.find((item) => item.id === shift.jobId)
+                const alreadyLogged = entries.some(
+                  (entry) => entry.jobId === shift.jobId && entry.date === activeDate && entry.start === shift.start && entry.end === shift.end,
+                )
+                return (
+                  <div key={shift.id} className="flex items-center justify-between gap-2 py-2 first:pt-0 last:pb-0">
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-bold">{job?.name ?? 'Lavoro'}{job?.client ? ` · ${job.client}` : ''}</p>
+                      <p className="text-[11px] text-muted-foreground">{shift.start}–{shift.end}{shift.breakMinutes ? ` · pausa ${shift.breakMinutes} min` : ''}</p>
+                    </div>
+                    {alreadyLogged ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-success/12 px-2.5 py-1 text-[11px] font-semibold text-success">
+                        <Check className="h-3 w-3" /> Registrato
+                      </span>
+                    ) : (
+                      <Button
+                        size="sm"
+                        className="h-8 rounded-full px-3 text-xs"
+                        onClick={() => void onAddEntry(shift.jobId, activeDate, shift.start, shift.end, shift.breakMinutes, 0, '')}
+                      >
+                        Conferma
+                      </Button>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
+          {manageRecurring && (
+            <div className="space-y-3 border-t border-border/60 pt-3">
+              {(() => {
+                const allPresets = jobs.flatMap((job) =>
+                  job.presets.map((preset) => ({
+                    id: preset.id,
+                    jobId: job.id,
+                    label: `${job.name} · ${preset.start}–${preset.end}`,
+                    start: preset.start,
+                    end: preset.end,
+                  })),
+                )
+                const recentUniqueShifts = sortedEntries.reduce<Array<{ key: string; jobId: string; label: string; start: string; end: string; breakMinutes: number }>>((acc, entry) => {
+                  const key = `${entry.jobId}|${entry.start}|${entry.end}|${entry.breakMinutes}`
+                  if (acc.some((item) => item.key === key) || acc.length >= 4) return acc
+                  const job = jobs.find((item) => item.id === entry.jobId)
+                  acc.push({
+                    key,
+                    jobId: entry.jobId,
+                    label: `${job?.name ?? 'Lavoro'} · ${entry.start}–${entry.end}`,
+                    start: entry.start,
+                    end: entry.end,
+                    breakMinutes: entry.breakMinutes,
+                  })
+                  return acc
+                }, [])
+
+                return (
+                  <>
+                    {allPresets.length > 0 && (
+                      <div className="space-y-1">
+                        <p className="text-[11px] font-semibold text-muted-foreground">Compila da preset</p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {allPresets.map((preset) => (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              onClick={() => {
+                                setNewShiftJobId(preset.jobId)
+                                setNewShiftStart(preset.start)
+                                setNewShiftEnd(preset.end)
+                                setNewShiftBreak('0')
+                              }}
+                              className="rounded-full border border-border/80 bg-surface-raised/70 px-2.5 py-1 text-[11px] font-semibold text-foreground transition-transform active:scale-95 hover:border-primary/50"
+                            >
+                              {preset.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {recentUniqueShifts.length > 0 && (
+                      <div className="space-y-1">
+                        <p className="text-[11px] font-semibold text-muted-foreground">Compila da turni passati</p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {recentUniqueShifts.map((item) => (
+                            <button
+                              key={item.key}
+                              type="button"
+                              onClick={() => {
+                                setNewShiftJobId(item.jobId)
+                                setNewShiftStart(item.start)
+                                setNewShiftEnd(item.end)
+                                setNewShiftBreak(String(item.breakMinutes))
+                              }}
+                              className="rounded-full border border-border/80 bg-surface-raised/70 px-2.5 py-1 text-[11px] font-semibold text-foreground transition-transform active:scale-95 hover:border-primary/50"
+                            >
+                              {item.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )
+              })()}
+              <form onSubmit={addRecurringShift} className="space-y-2.5">
+                <label className="block text-[11px] font-semibold text-muted-foreground">
+                  Lavoro / Attività
+                  <div className="mt-1">
+                    <Select
+                      value={newShiftJobId || jobs[0]?.id || ''}
+                      onChange={setNewShiftJobId}
+                      options={jobs.map((job) => ({ value: job.id, label: `${job.name}${job.client ? ` · ${job.client}` : ''}` }))}
+                    />
+                  </div>
+                </label>
+                <label className="block text-[11px] font-semibold text-muted-foreground">
+                  Giorno della settimana
+                  <div className="mt-1">
+                    <Select value={newShiftWeekday} onChange={setNewShiftWeekday} options={WEEKDAY_OPTIONS} />
+                  </div>
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="block text-[11px] font-semibold text-muted-foreground">
+                    Ora inizio
+                    <Input className="mt-1" type="time" value={newShiftStart} onChange={(e) => setNewShiftStart(e.target.value)} aria-label="Inizio turno ricorrente" />
+                  </label>
+                  <label className="block text-[11px] font-semibold text-muted-foreground">
+                    Ora fine
+                    <Input className="mt-1" type="time" value={newShiftEnd} onChange={(e) => setNewShiftEnd(e.target.value)} aria-label="Fine turno ricorrente" />
+                  </label>
+                </div>
+                <div className="flex items-end gap-2">
+                  <label className="flex-1 text-[11px] font-semibold text-muted-foreground">
+                    Pausa (minuti)
+                    <Input className="mt-1" type="number" min="0" step="5" value={newShiftBreak} onChange={(e) => setNewShiftBreak(e.target.value)} placeholder="0" aria-label="Pausa turno ricorrente" />
+                  </label>
+                  <Button type="submit" className="shrink-0">
+                    <Plus className="mr-1 h-4 w-4" /> Aggiungi turno
+                  </Button>
+                </div>
+              </form>
+              {recurringShifts.length > 0 && (
+                <div className="divide-y divide-border/50 rounded-[14px] border border-border/60 bg-surface-raised/40 px-3">
+                  {recurringShifts.map((shift) => {
+                    const job = jobs.find((item) => item.id === shift.jobId)
+                    const dayLabel = WEEKDAY_OPTIONS.find((item) => Number(item.value) === shift.weekday)?.label ?? ''
+                    return (
+                      <div key={shift.id} className="flex items-center justify-between py-2 text-xs">
+                        <span><strong>{dayLabel}</strong> · {job?.name ?? 'Lavoro'} ({shift.start}–{shift.end})</span>
+                        <button type="button" onClick={() => removeRecurringShift(shift.id)} className="p-1 text-destructive" aria-label={`Rimuovi turno ${dayLabel}`}>
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </CardContent></Card>
+      )}
 
       <Card><CardContent className="p-4">
         <div className="mb-3 flex items-center justify-between">

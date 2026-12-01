@@ -4,11 +4,7 @@ import { supabase } from '@/lib/supabase'
 import { AuthView } from '@/components/auth/AuthView'
 import { BottomNav, type TabType } from '@/components/layout/BottomNav'
 import { RegisterView } from '@/components/register/RegisterView'
-import { JobsView } from '@/components/jobs/JobsView'
-import { MessageView } from '@/components/message/MessageView'
-import { ProfileView } from '@/components/profile/ProfileView'
-import { PaymentsView } from '@/components/payments/PaymentsView'
-import { Wifi, WifiOff } from 'lucide-react'
+import { Eye, EyeOff, UserRound, Wifi, WifiOff } from 'lucide-react'
 import { db } from '@/db'
 import { pendingMutationsCount, queueMutation, syncPendingMutations } from '@/lib/offline-sync'
 import { getDefaultJobColor } from '@/lib/job-colors'
@@ -17,13 +13,25 @@ import { defaultGoals, loadGoals, saveGoals, type WorkGoals } from '@/lib/goals'
 const ReportView = lazy(() =>
   import('@/components/report/ReportView').then((module) => ({ default: module.ReportView })),
 )
+const PaymentsView = lazy(() =>
+  import('@/components/payments/PaymentsView').then((module) => ({ default: module.PaymentsView })),
+)
+const JobsView = lazy(() =>
+  import('@/components/jobs/JobsView').then((module) => ({ default: module.JobsView })),
+)
+const ProfileView = lazy(() =>
+  import('@/components/profile/ProfileView').then((module) => ({ default: module.ProfileView })),
+)
 
 export type Theme = 'dark' | 'light'
 
-const tabIds: TabType[] = ['reg', 'rep', 'payments', 'jobs', 'msg', 'profile']
+const tabIds: TabType[] = ['reg', 'rep', 'payments', 'jobs', 'profile']
 
 const getStoredTab = (): TabType => {
+  const urlTab = new URLSearchParams(window.location.search).get('tab')
+  if (urlTab && tabIds.includes(urlTab as TabType)) return urlTab as TabType
   const storedTab = localStorage.getItem('workflow-current-tab')
+  if (storedTab === 'msg') return 'rep'
   return tabIds.includes(storedTab as TabType) ? (storedTab as TabType) : 'reg'
 }
 
@@ -145,6 +153,7 @@ export default function App() {
   const [session, setSession] = useState<Awaited<ReturnType<typeof supabase.auth.getSession>>['data']['session']>(null)
   const [authLoading, setAuthLoading] = useState(true)
   const [theme, setTheme] = useState<Theme>(() => localStorage.getItem('workflow-theme') === 'light' ? 'light' : 'dark')
+  const [privacyMode, setPrivacyMode] = useState(() => localStorage.getItem('workflow-privacy-mode') === 'true')
   const [currentTab, setCurrentTab] = useState<TabType>(getStoredTab)
   const [isOnline, setIsOnline] = useState(navigator.onLine)
   const [jobs, setJobs] = useState<Job[]>([])
@@ -268,6 +277,18 @@ export default function App() {
     document.documentElement.style.colorScheme = theme
     localStorage.setItem('workflow-theme', theme)
   }, [theme])
+
+  useEffect(() => {
+    document.documentElement.dataset.privacy = privacyMode ? 'true' : 'false'
+    localStorage.setItem('workflow-privacy-mode', String(privacyMode))
+  }, [privacyMode])
+
+  const togglePrivacyMode = () => {
+    const next = !privacyMode
+    document.documentElement.dataset.privacy = next ? 'true' : 'false'
+    localStorage.setItem('workflow-privacy-mode', String(next))
+    setPrivacyMode(next)
+  }
 
   const loadData = useCallback(async () => {
     if (!session) return
@@ -820,8 +841,8 @@ export default function App() {
   return (
     <div className="flex min-h-screen flex-col justify-between bg-background text-foreground">
       <Toaster position="top-center" richColors />
-      <header className="sticky top-0 z-40 border-b border-border/80 bg-background/80 shadow-[0_8px_24px_rgba(0,0,0,0.12)] backdrop-blur-xl">
-        <div className="mx-auto flex h-14 max-w-md items-center justify-between px-4">
+      <header className="sticky top-0 z-40 border-b border-border/50 bg-background/75 backdrop-blur-2xl">
+        <div className="mx-auto flex h-13 max-w-md items-center justify-between px-4">
           <div className="flex items-center gap-2">
             <h1 className="text-lg font-bold tracking-tight">WorkFlow</h1>
             <span className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] ${isOnline ? 'text-emerald-500' : 'text-amber-500'}`}>
@@ -833,9 +854,23 @@ export default function App() {
               </button>
             )}
           </div>
-          <button type="button" className="max-w-36 truncate rounded-lg px-2 py-1 text-right text-xs font-semibold text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground" onClick={() => changeTab('profile')}>
-            Ciao, {displayName}
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={togglePrivacyMode}
+              className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors active:scale-95 ${
+                privacyMode ? 'bg-primary/15 text-primary' : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground'
+              }`}
+              aria-label={privacyMode ? 'Mostra importi' : 'Nascondi importi'}
+              title={privacyMode ? 'Mostra importi' : 'Nascondi importi'}
+            >
+              {privacyMode ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+            </button>
+            <button type="button" className="inline-flex max-w-36 items-center gap-1.5 truncate rounded-full bg-surface-raised/70 px-2.5 py-1 text-right text-xs font-semibold text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground" onClick={() => changeTab('profile')} aria-label="Apri profilo">
+              <UserRound className="h-3.5 w-3.5 shrink-0 text-primary" />
+              <span className="truncate">{displayName}</span>
+            </button>
+          </div>
         </div>
       </header>
       <main className="mx-auto w-full max-w-md flex-1 p-4">
@@ -848,27 +883,34 @@ export default function App() {
             </div>
           </div>
         ) : <div key={currentTab} className="tab-enter">
-          {currentTab === 'reg' && <RegisterView jobs={jobs} entries={entries} trashEntries={trashEntries} onAddEntry={addEntry} onUpdateEntry={updateEntry} onDeleteEntry={deleteEntry} onRestoreEntry={restoreEntry} onPermanentlyDeleteEntry={permanentlyDeleteEntry} onCreateJob={createJob} />}
-          {currentTab === 'rep' && (
-            <Suspense fallback={
-              <div className="view-enter flex min-h-48 items-center justify-center" role="status" aria-label="Caricamento report">
-                <div className="flex items-center gap-2">
-                  <span className="h-2.5 w-2.5 animate-bounce rounded-full bg-primary [animation-delay:-0.24s]" />
-                  <span className="h-2.5 w-2.5 animate-bounce rounded-full bg-primary [animation-delay:-0.12s]" />
-                  <span className="h-2.5 w-2.5 animate-bounce rounded-full bg-primary" />
-                </div>
+          <Suspense fallback={
+            <div className="view-enter flex min-h-48 items-center justify-center" role="status" aria-label="Caricamento vista">
+              <div className="flex items-center gap-2">
+                <span className="h-2.5 w-2.5 animate-bounce rounded-full bg-primary [animation-delay:-0.24s]" />
+                <span className="h-2.5 w-2.5 animate-bounce rounded-full bg-primary [animation-delay:-0.12s]" />
+                <span className="h-2.5 w-2.5 animate-bounce rounded-full bg-primary" />
               </div>
-            }>
-              <ReportView jobs={jobs} entries={entries} onAddForDate={(date) => {
-                localStorage.setItem('workflow-selected-entry-date', date)
-                changeTab('reg')
-              }} />
-            </Suspense>
-          )}
-          {currentTab === 'payments' && <PaymentsView jobs={jobs} entries={entries} onMarkEntriesPaid={markEntriesPaid} onUpdatePayment={updatePayment} onCancelPayment={cancelPayment} />}
-          {currentTab === 'jobs' && <JobsView jobs={jobs} onCreateJob={createJob} onUpdateJob={updateJob} onDeleteJob={deleteJob} onAddPreset={addPreset} onDeletePreset={deletePreset} />}
-          {currentTab === 'msg' && <MessageView jobs={jobs} entries={entries} />}
-          {currentTab === 'profile' && <ProfileView email={session.user.email ?? 'utente'} displayName={displayName} theme={theme} jobsCount={jobs.length} entriesCount={entries.length} onThemeChange={setTheme} onSignOut={() => void supabase.auth.signOut()} onDisplayNameChange={updateDisplayName} onPasswordChange={updatePassword} goals={goals} jobs={jobs.map((job) => ({ id: job.id, name: job.name, client: job.client }))} onGoalsChange={updateGoals} />}
+            </div>
+          }>
+            {currentTab === 'reg' && <RegisterView jobs={jobs} entries={entries} trashEntries={trashEntries} onAddEntry={addEntry} onUpdateEntry={updateEntry} onDeleteEntry={deleteEntry} onRestoreEntry={restoreEntry} onPermanentlyDeleteEntry={permanentlyDeleteEntry} onCreateJob={createJob} />}
+            {currentTab === 'rep' && (
+              <ReportView
+                jobs={jobs}
+                entries={entries}
+                onAddForDate={(date) => {
+                  localStorage.setItem('workflow-selected-entry-date', date)
+                  changeTab('reg')
+                }}
+                onPayClient={(client) => {
+                  localStorage.setItem('workflow-payments-client', client)
+                  changeTab('payments')
+                }}
+              />
+            )}
+            {currentTab === 'payments' && <PaymentsView jobs={jobs} entries={entries} onMarkEntriesPaid={markEntriesPaid} onUpdatePayment={updatePayment} onCancelPayment={cancelPayment} />}
+            {currentTab === 'jobs' && <JobsView jobs={jobs} onCreateJob={createJob} onUpdateJob={updateJob} onDeleteJob={deleteJob} onAddPreset={addPreset} onDeletePreset={deletePreset} />}
+            {currentTab === 'profile' && <ProfileView email={session.user.email ?? 'utente'} displayName={displayName} theme={theme} jobsCount={jobs.length} entriesCount={entries.length} onThemeChange={setTheme} onSignOut={() => void supabase.auth.signOut()} onDisplayNameChange={updateDisplayName} onPasswordChange={updatePassword} goals={goals} jobs={jobs.map((job) => ({ id: job.id, name: job.name, client: job.client }))} allJobs={jobs} allEntries={entries} onGoalsChange={updateGoals} />}
+          </Suspense>
         </div>}
       </main>
       <BottomNav currentTab={currentTab} onTabChange={changeTab} />
