@@ -74,6 +74,7 @@ export function CalendarView({ entries, jobs, onMoveEntry, onAddEntries, onBack 
   const [targetDate, setTargetDate] = useState(selectedDate ?? toIsoDate(new Date()))
   const [saving, setSaving] = useState(false)
   const [quickEntryOpen, setQuickEntryOpen] = useState(false)
+  const [selectingQuickDates, setSelectingQuickDates] = useState(false)
   const [multiDayMode, setMultiDayMode] = useState(false)
   const [quickEntryDates, setQuickEntryDates] = useState<string[]>([])
   const [quickJobId, setQuickJobId] = useState(jobs[0]?.id ?? '')
@@ -113,6 +114,7 @@ export function CalendarView({ entries, jobs, onMoveEntry, onAddEntries, onBack 
   const openQuickEntry = () => {
     if (!selectedDate || !onAddEntries) return
     setQuickEntryDates([selectedDate])
+    setSelectingQuickDates(false)
     setMultiDayMode(false)
     setQuickJobId(jobs[0]?.id ?? '')
     setQuickEntryFeedback('')
@@ -121,20 +123,32 @@ export function CalendarView({ entries, jobs, onMoveEntry, onAddEntries, onBack 
 
   const selectDate = (date: string) => {
     setSelectedDate(date)
-    if (!quickEntryOpen) return
+    if (!selectingQuickDates) return
     setQuickEntryFeedback('')
     setQuickEntryDates((current) => {
-      if (!multiDayMode) return [date]
       return current.includes(date)
         ? current.filter((item) => item !== date)
         : [...current, date].sort()
     })
   }
 
-  const setMultipleDays = (enabled: boolean) => {
-    setMultiDayMode(enabled)
-    setQuickEntryDates(selectedDate ? [selectedDate] : [])
+  const startMultiDaySelection = () => {
+    setMultiDayMode(true)
+    setQuickEntryDates((current) => current.length > 0 ? current : selectedDate ? [selectedDate] : [])
+    setQuickEntryOpen(false)
+    setSelectingQuickDates(true)
     setQuickEntryFeedback('')
+  }
+
+  const returnToQuickEntry = () => {
+    setSelectingQuickDates(false)
+    setQuickEntryOpen(true)
+  }
+
+  const editMultiDaySelection = () => {
+    setQuickEntryFeedback('')
+    setQuickEntryOpen(false)
+    setSelectingQuickDates(true)
   }
 
   const submitQuickEntry = async (event: FormEvent) => {
@@ -248,7 +262,8 @@ export function CalendarView({ entries, jobs, onMoveEntry, onAddEntries, onBack 
               const inMonth = day.getMonth() === month.getMonth()
               const isToday = date === today
               const isSelected = selectedDate === date
-              const isQuickDate = quickEntryOpen && multiDayMode && quickEntryDates.includes(date)
+              const isQuickDate = multiDayMode && quickEntryDates.includes(date)
+              const isMultiDaySelection = selectingQuickDates
               const countLabel = dayEntries.length === 1 ? '1 registrazione' : `${dayEntries.length} registrazioni`
               return (
                 <button
@@ -256,9 +271,9 @@ export function CalendarView({ entries, jobs, onMoveEntry, onAddEntries, onBack 
                   key={date}
                   onClick={() => selectDate(date)}
                   aria-label={`${day.getDate()} ${day.toLocaleDateString('it-IT', { month: 'long' })}${isToday ? ', oggi' : ''}, ${countLabel}${isQuickDate ? ', inclusa nella registrazione' : ''}`}
-                  aria-pressed={isSelected}
+                  aria-pressed={isMultiDaySelection ? isQuickDate : isSelected}
                   className={`relative flex aspect-square flex-col items-center justify-center rounded-xl text-xs transition-colors ${
-                    isSelected ? `bg-primary font-bold text-primary-foreground ${isQuickDate ? 'ring-2 ring-success ring-offset-2 ring-offset-background' : isToday ? 'ring-2 ring-primary/60 ring-offset-2 ring-offset-background' : ''}`
+                    isSelected && (!isMultiDaySelection || isQuickDate) ? `bg-primary font-bold text-primary-foreground ${isQuickDate ? 'ring-2 ring-success ring-offset-2 ring-offset-background' : isToday ? 'ring-2 ring-primary/60 ring-offset-2 ring-offset-background' : ''}`
                       : isQuickDate ? 'bg-success/10 font-bold text-success ring-2 ring-inset ring-success/70'
                       : isToday ? 'border border-primary/60 bg-primary/10 font-bold text-primary'
                       : inMonth ? 'text-foreground hover:bg-muted/70' : 'text-muted-foreground/50'
@@ -380,88 +395,121 @@ export function CalendarView({ entries, jobs, onMoveEntry, onAddEntries, onBack 
         )}
       </div>
 
-      {quickEntryOpen && (
-        <Card className="border-primary/30">
-          <CardContent className="space-y-3 p-4">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-bold">Aggiungi una registrazione</h3>
-                <p className="mt-0.5 text-xs text-muted-foreground">Compila una volta, poi puoi aggiungere altri lavori o giorni.</p>
-              </div>
-              <button type="button" onClick={() => setQuickEntryOpen(false)} disabled={savingQuickEntry} className="rounded-full p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground" aria-label="Chiudi registrazione rapida">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <button
-              type="button"
-              aria-pressed={multiDayMode}
-              onClick={() => setMultipleDays(!multiDayMode)}
-              className={`inline-flex min-h-9 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors ${
-                multiDayMode ? 'bg-success/10 text-success' : 'bg-primary/10 text-primary hover:bg-primary/15'
-              }`}
-            >
-              <CalendarDays className="h-3.5 w-3.5" />
-              {multiDayMode ? 'Selezione giorni attiva' : 'Stessi orari su più giorni'}
-            </button>
-
-            {multiDayMode && (
-              <div className="rounded-xl border border-success/25 bg-success/5 p-3">
-                <p className="text-xs font-semibold text-success">
-                  Seleziona nel calendario i giorni da includere ({quickEntryDates.length} selezionati)
+      {selectingQuickDates && (
+        <div className="fixed inset-x-0 bottom-0 z-[70] px-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))]" role="region" aria-label="Selezione giorni">
+          <Card className="mx-auto max-w-md border-primary/25 shadow-2xl">
+            <CardContent className="flex items-center justify-between gap-3 p-3">
+              <div className="min-w-0">
+                <p className="text-sm font-bold">Seleziona i giorni</p>
+                <p aria-live="polite" className="truncate text-xs text-muted-foreground">
+                  {quickEntryDates.length} {quickEntryDates.length === 1 ? 'giorno selezionato' : 'giorni selezionati'} · stessi orari
                 </p>
-                {quickEntryDates.length > 0 && (
-                  <p className="mt-1 text-[11px] text-muted-foreground">
-                    {quickEntryDates.map((date) => new Date(`${date}T12:00:00`).toLocaleDateString('it-IT', { day: 'numeric', month: 'short' })).join(' · ')}
+              </div>
+              <Button type="button" className="shrink-0 rounded-full" onClick={returnToQuickEntry}>
+                Torna alla registrazione
+              </Button>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {quickEntryOpen && (
+        <div
+          className="fixed inset-0 z-[80] flex items-end justify-center bg-black/55 p-3 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="quick-entry-title"
+          onClick={(event) => {
+            if (!savingQuickEntry && event.target === event.currentTarget) setQuickEntryOpen(false)
+          }}
+        >
+          <Card className="sheet-enter max-h-[90dvh] w-full max-w-md overflow-y-auto overscroll-contain border-border/70 shadow-2xl">
+            <CardContent className="space-y-3 p-4">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h3 id="quick-entry-title" className="text-sm font-bold">Aggiungi una registrazione</h3>
+                  <p className="mt-0.5 text-xs text-muted-foreground">Compila una volta, poi puoi aggiungere altri lavori o giorni.</p>
+                </div>
+                <button type="button" onClick={() => setQuickEntryOpen(false)} disabled={savingQuickEntry} className="rounded-full p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground" aria-label="Chiudi registrazione rapida">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <button
+                type="button"
+                aria-pressed={multiDayMode}
+                onClick={multiDayMode ? editMultiDaySelection : startMultiDaySelection}
+                className={`inline-flex min-h-9 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors ${
+                  multiDayMode ? 'bg-success/10 text-success' : 'bg-primary/10 text-primary hover:bg-primary/15'
+                }`}
+              >
+                <CalendarDays className="h-3.5 w-3.5" />
+                {multiDayMode ? `Modifica giorni selezionati (${quickEntryDates.length})` : 'Stessi orari su più giorni'}
+              </button>
+
+              {multiDayMode && (
+                <div className="rounded-xl border border-success/25 bg-success/5 p-3">
+                  <p className="text-xs font-semibold text-success">
+                    Gli stessi orari verranno registrati in questi giorni
+                  </p>
+                  {quickEntryDates.length > 0 && (
+                    <p className="mt-1 text-[11px] text-muted-foreground">
+                      {quickEntryDates.map((date) => new Date(`${date}T12:00:00`).toLocaleDateString('it-IT', { day: 'numeric', month: 'short' })).join(' · ')}
+                    </p>
+                  )}
+                  {quickEntryDates.length === 0 && (
+                    <p role="status" className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
+                      Seleziona almeno un giorno per continuare.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <form aria-label="Registrazione rapida calendario" onSubmit={(event) => void submitQuickEntry(event)} className="space-y-3">
+                <label className="block text-xs font-medium text-muted-foreground">
+                  Lavoro
+                  <Select
+                    value={quickJobId}
+                    onChange={setQuickJobId}
+                    className="mt-1"
+                    options={jobs.map((job) => ({ value: job.id, label: `${job.name}${job.client ? ` · ${job.client}` : ''}` }))}
+                  />
+                </label>
+                <div className="grid min-w-0 grid-cols-2 gap-2">
+                  <DateTimePicker
+                    mode="time"
+                    value={quickStart}
+                    onChange={(value) => {
+                      setQuickStart(value)
+                      setQuickEnd((current) => adjustEndTimeAfterStart(value, current))
+                    }}
+                    label="Inizio registrazione rapida"
+                  />
+                  <DateTimePicker mode="time" value={quickEnd} onChange={setQuickEnd} label="Fine registrazione rapida" />
+                </div>
+                {quickEnd < quickStart && <p className="rounded-xl bg-primary/8 px-3 py-2 text-[11px] font-medium text-primary">Turno notturno: termina il giorno successivo.</p>}
+                <div className="grid grid-cols-2 items-center gap-2">
+                  <label className="text-xs font-medium text-muted-foreground">
+                    Pausa (min)
+                    <Input className="mt-1" type="number" min="0" step="5" value={quickBreak} onChange={(event) => setQuickBreak(event.target.value)} />
+                  </label>
+                  <p className="text-right text-xs font-semibold text-muted-foreground">
+                    Durata: {formatDuration(Math.max(0, quickMinutes - (Number(quickBreak) || 0)))}
+                  </p>
+                </div>
+                {quickEntryFeedback && (
+                  <p role="status" className={`rounded-xl px-3 py-2 text-xs font-semibold ${quickEntryFeedback.startsWith('Nessuna') || quickEntryFeedback.includes(' di ') ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400' : 'bg-success/10 text-success'}`}>
+                    {quickEntryFeedback}
                   </p>
                 )}
-              </div>
-            )}
-
-            <form aria-label="Registrazione rapida calendario" onSubmit={(event) => void submitQuickEntry(event)} className="space-y-3">
-              <label className="block text-xs font-medium text-muted-foreground">
-                Lavoro
-                <Select
-                  value={quickJobId}
-                  onChange={setQuickJobId}
-                  className="mt-1"
-                  options={jobs.map((job) => ({ value: job.id, label: `${job.name}${job.client ? ` · ${job.client}` : ''}` }))}
-                />
-              </label>
-              <div className="grid min-w-0 grid-cols-2 gap-2">
-                <DateTimePicker
-                  mode="time"
-                  value={quickStart}
-                  onChange={(value) => {
-                    setQuickStart(value)
-                    setQuickEnd((current) => adjustEndTimeAfterStart(value, current))
-                  }}
-                  label="Inizio registrazione rapida"
-                />
-                <DateTimePicker mode="time" value={quickEnd} onChange={setQuickEnd} label="Fine registrazione rapida" />
-              </div>
-              {quickEnd < quickStart && <p className="rounded-xl bg-primary/8 px-3 py-2 text-[11px] font-medium text-primary">Turno notturno: termina il giorno successivo.</p>}
-              <div className="grid grid-cols-2 items-center gap-2">
-                <label className="text-xs font-medium text-muted-foreground">
-                  Pausa (min)
-                  <Input className="mt-1" type="number" min="0" step="5" value={quickBreak} onChange={(event) => setQuickBreak(event.target.value)} />
-                </label>
-                <p className="text-right text-xs font-semibold text-muted-foreground">
-                  Durata: {formatDuration(Math.max(0, quickMinutes - (Number(quickBreak) || 0)))}
-                </p>
-              </div>
-              {quickEntryFeedback && (
-                <p role="status" className={`rounded-xl px-3 py-2 text-xs font-semibold ${quickEntryFeedback.startsWith('Nessuna') || quickEntryFeedback.includes(' di ') ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400' : 'bg-success/10 text-success'}`}>
-                  {quickEntryFeedback}
-                </p>
-              )}
-              <Button type="submit" className="w-full" disabled={savingQuickEntry || !quickJobId || quickEntryDates.length === 0 || quickMinutes <= 0}>
-                <Plus className="mr-1.5 h-4 w-4" />
-                {savingQuickEntry ? 'Salvataggio…' : quickEntryDates.length > 1 ? `Aggiungi a ${quickEntryDates.length} giorni` : 'Aggiungi registrazione'}
-              </Button>
-            </form>
-          </CardContent>
-        </Card>
+                <Button type="submit" className="w-full" disabled={savingQuickEntry || !quickJobId || quickEntryDates.length === 0 || quickMinutes <= 0}>
+                  <Plus className="mr-1.5 h-4 w-4" />
+                  {savingQuickEntry ? 'Salvataggio…' : quickEntryDates.length > 1 ? `Aggiungi a ${quickEntryDates.length} giorni` : 'Aggiungi registrazione'}
+                </Button>
+              </form>
+            </CardContent>
+          </Card>
+        </div>
       )}
 
     </section>

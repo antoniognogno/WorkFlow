@@ -216,13 +216,43 @@ describe('main user workflows', () => {
     try {
       render(<CalendarView entries={[]} jobs={[job]} onMoveEntry={async () => true} onAddEntries={onAddEntries} onBack={() => {}} />)
       await user.click(screen.getByRole('button', { name: 'Aggiungi' }))
+      expect(screen.getByRole('dialog', { name: 'Aggiungi una registrazione' })).toBeVisible()
       await user.click(screen.getByRole('button', { name: 'Stessi orari su più giorni' }))
+      expect(screen.queryByRole('dialog', { name: 'Aggiungi una registrazione' })).not.toBeInTheDocument()
+      expect(screen.getByRole('region', { name: 'Selezione giorni' })).toBeVisible()
       await user.click(screen.getByRole('button', { name: tomorrowLabel }))
+      await user.click(screen.getByRole('button', { name: 'Torna alla registrazione' }))
+      expect(screen.getByRole('dialog', { name: 'Aggiungi una registrazione' })).toBeVisible()
       await user.click(screen.getByRole('button', { name: 'Aggiungi a 2 giorni' }))
 
       expect(onAddEntries).toHaveBeenCalledTimes(1)
       expect(onAddEntries).toHaveBeenCalledWith(job.id, [today, tomorrowDate], '16:00', '18:00', 0)
       expect(screen.getByRole('status')).toHaveTextContent('2 registrazioni aggiunte')
+    } finally {
+      if (oldMonth === null) localStorage.removeItem(storageKey)
+      else localStorage.setItem(storageKey, oldMonth)
+    }
+  })
+
+  it('lets the user return to the form after deselecting every day', async () => {
+    const user = userEvent.setup()
+    const storageKey = 'workflow-calendar-month-v1'
+    const oldMonth = localStorage.getItem(storageKey)
+    localStorage.removeItem(storageKey)
+    const today = new Date()
+    const todayLabel = new RegExp(`${today.getDate()} ${today.toLocaleDateString('it-IT', { month: 'long' })}, oggi, 0 registrazioni`)
+
+    try {
+      render(<CalendarView entries={[]} jobs={[job]} onMoveEntry={async () => true} onAddEntries={async () => true} onBack={() => {}} />)
+      await user.click(screen.getByRole('button', { name: 'Aggiungi' }))
+      await user.click(screen.getByRole('button', { name: 'Stessi orari su più giorni' }))
+      await user.click(screen.getByRole('button', { name: todayLabel }))
+      await user.click(screen.getByRole('button', { name: 'Torna alla registrazione' }))
+
+      expect(screen.getByText('Seleziona almeno un giorno per continuare.')).toBeVisible()
+      expect(screen.getByRole('button', { name: 'Aggiungi registrazione' })).toBeDisabled()
+      await user.click(screen.getByRole('button', { name: 'Modifica giorni selezionati (0)' }))
+      expect(screen.getByRole('region', { name: 'Selezione giorni' })).toBeVisible()
     } finally {
       if (oldMonth === null) localStorage.removeItem(storageKey)
       else localStorage.setItem(storageKey, oldMonth)
