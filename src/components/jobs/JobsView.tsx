@@ -3,6 +3,7 @@ import React, { useState } from 'react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { DateTimePicker } from '@/components/ui/date-time-picker'
 import { formatCurrency, toIsoDate } from '@/lib/utils'
 import { Building2, Check, Pencil, Plus, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
@@ -233,7 +234,7 @@ export const JobsView: React.FC<JobsViewProps> = ({ jobs, clients, onCreateJob, 
               {hasRateChange(j) && (
                 <div className="space-y-2 rounded-2xl border border-primary/25 bg-primary/5 p-3">
                   <p className="text-xs font-bold">La tariffa cambia. Da quando deve valere?</p>
-                  <label className="block text-xs font-medium text-muted-foreground">Data di efficacia<Input className="mt-1" type="date" value={rateEffectiveFrom[j.id] ?? toIsoDate(new Date())} onChange={(event) => { setRateEffectiveFrom((current) => ({ ...current, [j.id]: event.target.value })); setRateChangeDecision((current) => ({ ...current, [j.id]: undefined })) }} /></label>
+                  <div className="space-y-1"><p className="text-xs font-medium text-muted-foreground">Data di efficacia</p><DateTimePicker mode="date" value={rateEffectiveFrom[j.id] ?? toIsoDate(new Date())} onChange={(value) => { setRateEffectiveFrom((current) => ({ ...current, [j.id]: value })); setRateChangeDecision((current) => ({ ...current, [j.id]: undefined })) }} label="Data di efficacia" /></div>
                   <button type="button" role="radio" aria-checked={rateChangeDecision[j.id] === 'future'} onClick={() => setRateChangeDecision((current) => ({ ...current, [j.id]: 'future' }))} className={`w-full rounded-xl border p-3 text-left text-xs ${rateChangeDecision[j.id] === 'future' ? 'border-primary bg-primary/10' : 'border-border bg-card'}`}>
                     <span className="block font-bold">Solo per le nuove registrazioni</span>
                     <span className="mt-1 block text-muted-foreground">Le ore già inserite mantengono il compenso originale.</span>
@@ -288,18 +289,18 @@ export const JobsView: React.FC<JobsViewProps> = ({ jobs, clients, onCreateJob, 
 
             {/* Aggiunta Rapida Preset */}
             <div className="flex gap-2 items-center pt-1">
-              <Input
-                type="time"
-                inputMode="numeric"
+              <DateTimePicker
+                mode="time"
                 value={presetStarts[j.id] || '16:00'}
-                onChange={(e) => setPresetStarts({ ...presetStarts, [j.id]: e.target.value })}
+                onChange={(value) => setPresetStarts({ ...presetStarts, [j.id]: value })}
+                label={`Ora iniziale del preset per ${j.name}`}
                 className="h-8 text-xs px-2"
               />
-              <Input
-                type="time"
-                inputMode="numeric"
+              <DateTimePicker
+                mode="time"
                 value={presetEnds[j.id] || '18:00'}
-                onChange={(e) => setPresetEnds({ ...presetEnds, [j.id]: e.target.value })}
+                onChange={(value) => setPresetEnds({ ...presetEnds, [j.id]: value })}
+                label={`Ora finale del preset per ${j.name}`}
                 className="h-8 text-xs px-2"
               />
               <Button size="sm" className="h-8 bg-primary/20 text-foreground text-xs font-semibold hover:bg-primary/30" onClick={() => handleAddPreset(j.id)}>

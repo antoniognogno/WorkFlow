@@ -7,6 +7,7 @@ import { RegisterView } from '@/components/register/RegisterView'
 import { CalendarView } from '@/components/register/CalendarView'
 import { PaymentsView } from '@/components/payments/PaymentsView'
 import { ReportView } from '@/components/report/ReportView'
+import { DateTimePicker } from '@/components/ui/date-time-picker'
 import { toIsoDate } from '@/lib/utils'
 
 const job = {
@@ -69,15 +70,21 @@ describe('main user workflows', () => {
     expect(onUpdateJob).toHaveBeenCalledWith('job-1', 'Baby Sitter', 'Martina', 15, false, 1.5, false, '#7aa6bd', entry.date)
   })
 
-  it('adds a work entry with normalized time and break values', async () => {
+  it('adds a work entry using the shared time sheet and break values', async () => {
     const user = userEvent.setup()
     const onAddEntry = vi.fn().mockResolvedValue(undefined)
 
     render(<RegisterView jobs={[job]} entries={[]} trashEntries={[]} recurringShifts={[]} onAddRecurringShift={noopAsync} onRemoveRecurringShift={noopAsync} onAddEntry={onAddEntry} onUpdateEntry={noopAsync} onDeleteEntry={noopAsync} onRestoreEntry={noopAsync} onPermanentlyDeleteEntry={noopAsync} onCreateJob={noopAsync} />)
-    await user.clear(screen.getByRole('textbox', { name: 'Orario di inizio' }))
-    await user.type(screen.getByRole('textbox', { name: 'Orario di inizio' }), '0900')
-    await user.clear(screen.getByRole('textbox', { name: 'Orario di fine' }))
-    await user.type(screen.getByRole('textbox', { name: 'Orario di fine' }), '1130')
+    await user.click(screen.getByRole('button', { name: 'Orario di inizio' }))
+    const startHours = screen.getByRole('spinbutton', { name: 'Ore' })
+    for (let index = 0; index < 7; index += 1) fireEvent.keyDown(startHours, { key: 'ArrowUp' })
+    await user.click(screen.getByRole('button', { name: 'Imposta orario' }))
+    await user.click(screen.getByRole('button', { name: 'Orario di fine' }))
+    const endHours = screen.getByRole('spinbutton', { name: 'Ore' })
+    const endMinutes = screen.getByRole('spinbutton', { name: 'Minuti' })
+    for (let index = 0; index < 7; index += 1) fireEvent.keyDown(endHours, { key: 'ArrowUp' })
+    for (let index = 0; index < 30; index += 1) fireEvent.keyDown(endMinutes, { key: 'ArrowDown' })
+    await user.click(screen.getByRole('button', { name: 'Imposta orario' }))
     await user.clear(screen.getByRole('spinbutton', { name: /Pausa/ }))
     await user.type(screen.getByRole('spinbutton', { name: /Pausa/ }), '15')
     await user.click(screen.getByRole('button', { name: 'Registra ora' }))
@@ -187,7 +194,8 @@ describe('main user workflows', () => {
       fireEvent.click(monthPicker)
       expect(screen.getByRole('dialog', { name: 'Scegli mese e anno' })).toBeVisible()
       expect(screen.getByRole('spinbutton', { name: 'Anno' })).toHaveValue(2022)
-      fireEvent.click(screen.getByRole('button', { name: 'Ottobre' }))
+      fireEvent.scroll(screen.getByRole('spinbutton', { name: 'Mese' }), { target: { scrollTop: 9 * 48 } })
+      fireEvent.click(screen.getByRole('button', { name: 'Imposta mese' }))
       expect(screen.queryByRole('dialog', { name: 'Scegli mese e anno' })).not.toBeInTheDocument()
       expect(monthPicker).toHaveTextContent('ottobre 2022')
       expect(localStorage.getItem(storageKey)).toBe('2022-10')
@@ -252,12 +260,45 @@ describe('main user workflows', () => {
 
     render(<RegisterView jobs={[job]} entries={[entry]} trashEntries={[]} recurringShifts={[]} onAddRecurringShift={noopAsync} onRemoveRecurringShift={noopAsync} onAddEntry={noopAsync} onUpdateEntry={onUpdateEntry} onDeleteEntry={noopAsync} onRestoreEntry={noopAsync} onPermanentlyDeleteEntry={noopAsync} onCreateJob={noopAsync} />)
     await user.click(screen.getByRole('button', { name: 'Modifica entrata' }))
-    const startInputs = screen.getAllByRole('textbox', { name: 'Orario di inizio' })
-    await user.clear(startInputs[startInputs.length - 1])
-    await user.type(startInputs[startInputs.length - 1], '1000')
+    await user.click(screen.getByRole('button', { name: 'Orario di inizio' }))
+    const startHours = screen.getByRole('spinbutton', { name: 'Ore' })
+    for (let index = 0; index < 6; index += 1) fireEvent.keyDown(startHours, { key: 'ArrowUp' })
+    await user.click(screen.getByRole('button', { name: 'Imposta orario' }))
     await user.click(screen.getByRole('button', { name: 'Salva modifiche' }))
 
     expect(onUpdateEntry).toHaveBeenCalledWith('entry-1', 'job-1', entry.date, '10:00', '18:00', 0, 0, '')
+  })
+
+  it('selects a date from the shared bottom-sheet calendar', async () => {
+    const user = userEvent.setup()
+    const onChange = vi.fn()
+
+    render(<DateTimePicker mode="date" value="2024-01-15" onChange={onChange} label="Data test" />)
+    await user.click(screen.getByRole('button', { name: 'Data test' }))
+    fireEvent.scroll(screen.getByRole('spinbutton', { name: 'Giorno' }), { target: { scrollTop: 19 * 48 } })
+    await user.click(screen.getByRole('button', { name: 'Imposta data' }))
+
+    expect(onChange).toHaveBeenCalledWith('2024-01-20')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('wraps time wheels seamlessly at both ends', async () => {
+    const user = userEvent.setup()
+
+    render(<DateTimePicker mode="time" value="00:00" onChange={() => {}} label="Orario test" />)
+    await user.click(screen.getByRole('button', { name: 'Orario test' }))
+    const hours = screen.getByRole('spinbutton', { name: 'Ore' })
+    const minutes = screen.getByRole('spinbutton', { name: 'Minuti' })
+
+    fireEvent.keyDown(hours, { key: 'ArrowUp' })
+    fireEvent.keyDown(minutes, { key: 'ArrowUp' })
+    expect(hours).toHaveAttribute('aria-valuenow', '23')
+    expect(minutes).toHaveAttribute('aria-valuenow', '59')
+
+    fireEvent.keyDown(hours, { key: 'ArrowDown' })
+    fireEvent.keyDown(minutes, { key: 'ArrowDown' })
+    expect(hours).toHaveAttribute('aria-valuenow', '0')
+    expect(minutes).toHaveAttribute('aria-valuenow', '0')
   })
 
   it('confirms a selected payment with optional details', async () => {

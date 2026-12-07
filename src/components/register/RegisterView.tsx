@@ -3,6 +3,7 @@ import React, { useMemo, useState } from 'react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { DateTimePicker } from '@/components/ui/date-time-picker'
 import { calculateMinutes, formatCurrency, formatDateItalian, formatDuration, toIsoDate } from '@/lib/utils'
 import { Archive, BriefcaseBusiness, CalendarCheck, CalendarDays, Check, ChevronDown, Clock3, Pencil, Plus, RotateCcw, Trash2, X } from 'lucide-react'
 import { Select } from '@/components/ui/select'
@@ -69,24 +70,6 @@ interface RegisterViewProps {
 
 const emptyForm = { jobId: '', date: '', start: '16:00', end: '18:00', breakMinutes: '0', overtimeMinutes: '0', note: '' }
 
-const formatDateInput = (isoDate: string) => {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate)
-  return match ? `${match[3]}/${match[2]}/${match[1]}` : isoDate
-}
-
-const normalizeDateInput = (value: string) => {
-  const digits = value.replace(/\D/g, '')
-  if (digits.length !== 8) return null
-  const day = digits.slice(0, 2)
-  const month = digits.slice(2, 4)
-  const year = digits.slice(4)
-  const candidate = `${year}-${month}-${day}`
-  const parsed = new Date(`${candidate}T12:00:00`)
-  return parsed.getFullYear() === Number(year) && parsed.getMonth() + 1 === Number(month) && parsed.getDate() === Number(day)
-    ? candidate
-    : null
-}
-
 const normalizeTimeInput = (value: string) => {
   const digits = value.replace(/\D/g, '')
   if (digits.length !== 4) return null
@@ -131,7 +114,6 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   const [newJobUnpaid, setNewJobUnpaid] = useState(false)
   const [newJobOvertime, setNewJobOvertime] = useState(false)
   const [newJobMultiplier, setNewJobMultiplier] = useState('1.5')
-  const [dateInput, setDateInput] = useState(formatDateInput(initialDate))
   const [trashConfirmation, setTrashConfirmation] = useState<{ type: 'restore' | 'delete'; entry: Entry } | null>(null)
   const [showNotes, setShowNotes] = useState(false)
   const [showCalendar, setShowCalendar] = useState(false)
@@ -154,7 +136,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   const updateForm = (key: keyof typeof form, value: string) => setForm((current) => ({ ...current, [key]: value }))
   const submitEntry = async (event: React.FormEvent) => {
     event.preventDefault()
-    const date = normalizeDateInput(dateInput) ?? form.date
+    const date = form.date
     const start = normalizeTimeInput(form.start)
     const end = normalizeTimeInput(form.end)
     if (!form.jobId || !date || !start || !end || calculateMinutes(start, end) <= 0) return
@@ -167,13 +149,11 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     setEditingId(null)
     setShowNotes(false)
     setForm({ ...emptyForm, jobId: form.jobId, date: today })
-    setDateInput(formatDateInput(today))
   }
   const startEdit = (entry: Entry) => {
     setEditingId(entry.id)
     setShowNotes(Boolean(entry.note?.trim()))
     setForm({ jobId: entry.jobId, date: entry.date, start: entry.start, end: entry.end, breakMinutes: String(entry.breakMinutes), overtimeMinutes: String(entry.overtimeMinutes), note: entry.note ?? '' })
-    setDateInput(formatDateInput(entry.date))
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
   const createJob = async (event: React.FormEvent) => {
@@ -210,7 +190,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     void onRemoveRecurringShift(id)
   }
 
-  const activeDate = normalizeDateInput(dateInput) ?? form.date
+  const activeDate = form.date
   const activeWeekday = new Date(`${activeDate}T12:00:00`).getDay()
   const dayShifts = recurringShifts.filter((shift) => shift.weekday === activeWeekday)
   const confirmTrashAction = async () => {
@@ -281,7 +261,6 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
         selectedDate={activeDate}
         onSelectDate={(isoDate) => {
           updateForm('date', isoDate)
-          setDateInput(formatDateInput(isoDate))
         }}
         onAddEntry={onAddEntry}
         onOpenClientPayments={onOpenClientPayments}
@@ -305,7 +284,6 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                   overtimeMinutes: String(last.overtimeMinutes),
                   note: last.note ?? '',
                 })
-                setDateInput(formatDateInput(today))
                 setShowNotes(Boolean(last.note?.trim()))
               }}
               className="ml-auto inline-flex items-center gap-1 rounded-full bg-primary/12 px-2.5 py-1 text-[11px] font-semibold text-primary transition-transform active:scale-95"
@@ -313,13 +291,16 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
               <RotateCcw className="h-3 w-3" /> Ripeti ultima
             </button>
           )}
-          {editingId && <button type="button" className="ml-auto rounded-full p-1 text-muted-foreground hover:bg-muted/60" onClick={() => { setEditingId(null); setShowNotes(false); setForm({ ...emptyForm, jobId: form.jobId, date: today }); setDateInput(formatDateInput(today)) }}><X className="h-4 w-4" /></button>}
+          {editingId && <button type="button" className="ml-auto rounded-full p-1 text-muted-foreground hover:bg-muted/60" onClick={() => { setEditingId(null); setShowNotes(false); setForm({ ...emptyForm, jobId: form.jobId, date: today }) }}><X className="h-4 w-4" /></button>}
         </div>
         <form onSubmit={submitEntry} className="space-y-3">
           <Select value={form.jobId} onChange={(value) => updateForm('jobId', value)} required options={[{ value: '', label: 'Scegli un lavoro' }, ...jobs.map((job) => ({ value: job.id, label: `${job.name}${job.client ? ` · ${job.client}` : ' · Nessun cliente'} · ${job.rate === 0 ? 'Non retribuito' : `${formatCurrency(job.rate)}/h`}` }))]} />
-          <div className="grid grid-cols-2 gap-2">
-            <Input type="text" inputMode="numeric" autoComplete="off" placeholder="gg/mm/aaaa" aria-label="Data (giorno, mese, anno)" value={dateInput} onChange={(event) => setDateInput(event.target.value)} onBlur={() => { const normalized = normalizeDateInput(dateInput); if (normalized) { updateForm('date', normalized); setDateInput(formatDateInput(normalized)) } }} required />
-            <div className="grid min-w-0 grid-cols-2 gap-2"><Input type="text" inputMode="numeric" autoComplete="off" placeholder="Inizio (hh:mm)" aria-label="Orario di inizio" value={form.start} onChange={(event) => updateForm('start', event.target.value)} onBlur={() => { const normalized = normalizeTimeInput(form.start); if (normalized) updateForm('start', normalized) }} required /><Input type="text" inputMode="numeric" autoComplete="off" placeholder="Fine (hh:mm)" aria-label="Orario di fine" value={form.end} onChange={(event) => updateForm('end', event.target.value)} onBlur={() => { const normalized = normalizeTimeInput(form.end); if (normalized) updateForm('end', normalized) }} required /></div>
+          <div className="space-y-2">
+            <DateTimePicker mode="date" value={form.date} onChange={(value) => updateForm('date', value)} label="Data registrazione" />
+            <div className="grid min-w-0 grid-cols-2 gap-2">
+              <DateTimePicker mode="time" value={form.start} onChange={(value) => updateForm('start', value)} label="Orario di inizio" />
+              <DateTimePicker mode="time" value={form.end} onChange={(value) => updateForm('end', value)} label="Orario di fine" />
+            </div>
           </div>
           <div className="grid grid-cols-2 gap-2">
             <label className="text-xs font-medium text-muted-foreground">Pausa / riposo (min)<Input className="mt-1" inputMode="numeric" type="number" min="0" step="5" value={form.breakMinutes} onChange={(event) => updateForm('breakMinutes', event.target.value)} /></label>
@@ -531,11 +512,11 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                 <div className="grid grid-cols-2 gap-2">
                   <label className="block text-[11px] font-semibold text-muted-foreground">
                     Ora inizio
-                    <Input className="mt-1" type="time" value={newShiftStart} onChange={(e) => setNewShiftStart(e.target.value)} aria-label="Inizio turno ricorrente" />
+                    <DateTimePicker mode="time" value={newShiftStart} onChange={setNewShiftStart} label="Inizio turno ricorrente" className="mt-1" />
                   </label>
                   <label className="block text-[11px] font-semibold text-muted-foreground">
                     Ora fine
-                    <Input className="mt-1" type="time" value={newShiftEnd} onChange={(e) => setNewShiftEnd(e.target.value)} aria-label="Fine turno ricorrente" />
+                    <DateTimePicker mode="time" value={newShiftEnd} onChange={setNewShiftEnd} label="Fine turno ricorrente" className="mt-1" />
                   </label>
                 </div>
                 <div className="flex items-end gap-2">

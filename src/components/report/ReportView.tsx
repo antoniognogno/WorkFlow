@@ -3,6 +3,7 @@ import React, { useEffect, useMemo, useState } from 'react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { DateTimePicker } from '@/components/ui/date-time-picker'
 import { formatCurrency, formatDateItalian, formatDuration, getPeriodRange, DAY_NAMES, toIsoDate } from '@/lib/utils'
 import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, Share2, Copy, Download, TrendingUp, TrendingDown, CalendarCheck, Clock3, Award, Plus, CheckCircle2, FileText } from 'lucide-react'
 import { toast } from 'sonner'
@@ -788,18 +789,8 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
             </div>
             {period === 'custom' ? (
               <div className="flex gap-2">
-                <input
-                  type="date"
-                  value={startDate}
-                  onChange={(e) => setCustomFrom(e.target.value)}
-                  className="flex-1 rounded-[12px] border border-border bg-card px-3 py-2 text-xs"
-                />
-                <input
-                  type="date"
-                  value={endDate}
-                  onChange={(e) => setCustomTo(e.target.value)}
-                  className="flex-1 rounded-[12px] border border-border bg-card px-3 py-2 text-xs"
-                />
+                <DateTimePicker mode="date" value={startDate} onChange={setCustomFrom} label="Data iniziale report" className="flex-1" />
+                <DateTimePicker mode="date" value={endDate} onChange={setCustomTo} label="Data finale report" className="flex-1" />
               </div>
             ) : (
               <div className="flex items-center justify-between gap-2">
@@ -1015,17 +1006,17 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
               <div>
                 <p className="text-xs font-semibold text-muted-foreground">Riepilogo</p>
                 <h2 className="text-2xl font-black capitalize">{dashboard.monthLabel}</h2>
-                <input
-                  type="month"
-                  aria-label="Seleziona mese dashboard"
+                <DateTimePicker
+                  mode="month"
+                  label="Seleziona mese dashboard"
                   value={`${new Date(new Date().setMonth(new Date().getMonth() + dashboardMonthOffset)).getFullYear()}-${String(new Date(new Date().setMonth(new Date().getMonth() + dashboardMonthOffset)).getMonth() + 1).padStart(2, '0')}`}
-                  onChange={(event) => {
-                    const [year, month] = event.target.value.split('-').map(Number)
+                  onChange={(value) => {
+                    const [year, month] = value.split('-').map(Number)
                     if (!year || !month) return
                     const now = new Date()
                     setDashboardMonthOffset((year - now.getFullYear()) * 12 + (month - 1 - now.getMonth()))
                   }}
-                  className="dashboard-month-picker mt-2 h-9 rounded-xl border border-border/90 bg-card px-2.5 text-xs font-bold text-foreground shadow-sm outline-none"
+                  className="dashboard-month-picker mt-2 h-9 rounded-xl"
                 />
               </div>
               <div className="flex items-center gap-1">
@@ -1241,18 +1232,8 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
       {/* Navigatore Offset o Selettore Range Custom */}
       {period === 'custom' ? (
         <div className="flex gap-2">
-          <input
-            type="date"
-            value={startDate}
-            onChange={(e) => setCustomFrom(e.target.value)}
-            className="flex-1 bg-card border border-border rounded-[12px] px-3 py-2 text-xs"
-          />
-          <input
-            type="date"
-            value={endDate}
-            onChange={(e) => setCustomTo(e.target.value)}
-            className="flex-1 bg-card border border-border rounded-[12px] px-3 py-2 text-xs"
-          />
+          <DateTimePicker mode="date" value={startDate} onChange={setCustomFrom} label="Data iniziale report" className="flex-1" />
+          <DateTimePicker mode="date" value={endDate} onChange={setCustomTo} label="Data finale report" className="flex-1" />
         </div>
       ) : (
         <div className="flex items-center justify-between gap-2 px-1">

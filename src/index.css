@@ -421,3 +421,7 @@ textarea:hover, select:hover {
   background: #304553;
   background-clip: padding-box;
 }
+
+.wheel-picker-scroll::-webkit-scrollbar {
+  display: none;
+}

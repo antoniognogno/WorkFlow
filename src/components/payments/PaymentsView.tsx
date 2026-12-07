@@ -6,6 +6,7 @@ import { formatCurrency, formatDateItalian, formatDateLongItalian, formatDuratio
 import { ArrowLeft, CalendarRange, CheckCircle2, ChevronDown, Pencil, Plus, ReceiptText, Trash2, WalletCards } from 'lucide-react'
 import { Select } from '@/components/ui/select'
 import { Input } from '@/components/ui/input'
+import { DateTimePicker } from '@/components/ui/date-time-picker'
 import type { Payment } from '@/lib/workflow-repository'
 import { allocateOldestFirst } from '@/lib/payment-allocation'
 
@@ -272,7 +273,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, payme
           {isEditing ? (
             <div className="min-w-0 flex-1 space-y-2">
               <p className="text-xs font-bold">Modifica dettagli pagamento</p>
-              <input type="date" value={editPaymentDate} onChange={(event) => setEditPaymentDate(event.target.value)} className="select-modern" aria-label="Data pagamento modificata" />
+              <DateTimePicker mode="date" value={editPaymentDate} onChange={setEditPaymentDate} label="Data pagamento modificata" />
               <Select value={editPaymentMethod} onChange={setEditPaymentMethod} options={[{ value: '', label: 'Non specificato' }, { value: 'bonifico', label: 'Bonifico bancario' }, { value: 'contanti', label: 'Contanti' }, { value: 'carta', label: 'Carta' }, { value: 'paypal', label: 'PayPal' }, { value: 'altro', label: 'Altro' }]} />
               <input type="text" value={editPaymentNote} onChange={(event) => setEditPaymentNote(event.target.value)} placeholder="Nota o riferimento" className="select-modern" maxLength={120} aria-label="Nota pagamento modificata" />
               <div className="flex gap-2"><Button size="sm" onClick={() => void savePaymentEdit()}>Salva</Button><Button size="sm" variant="outline" onClick={() => setEditingPaymentId(null)}>Annulla</Button></div>
@@ -401,8 +402,8 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, payme
             </div>
             {statementPeriod === 'custom' ? (
               <div className="flex gap-2">
-                <input type="date" value={statementFrom} onChange={(event) => setStatementFrom(event.target.value)} className="min-w-0 flex-1 rounded-xl border border-border bg-card px-3 py-2 text-xs" aria-label="Data iniziale estratto conto" />
-                <input type="date" value={statementTo} onChange={(event) => setStatementTo(event.target.value)} className="min-w-0 flex-1 rounded-xl border border-border bg-card px-3 py-2 text-xs" aria-label="Data finale estratto conto" />
+                <DateTimePicker mode="date" value={statementFrom} onChange={setStatementFrom} label="Data iniziale estratto conto" className="flex-1" />
+                <DateTimePicker mode="date" value={statementTo} onChange={setStatementTo} label="Data finale estratto conto" className="flex-1" />
               </div>
             ) : (
               <div className="flex items-center justify-between text-xs text-muted-foreground">
@@ -567,9 +568,9 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, payme
             {showPaymentDetails ? 'Nascondi dettagli facoltativi' : 'Aggiungi dettagli facoltativi'}
           </button>
           {showPaymentDetails && <div className="space-y-3 rounded-[14px] border border-border/70 bg-surface-raised/50 p-3">
-            <label className="block text-xs text-muted-foreground">Data pagamento
-              <input type="date" value={paymentDate} onChange={(event) => setPaymentDate(event.target.value)} className="select-modern mt-1" />
-            </label>
+            <div className="text-xs text-muted-foreground"><p>Data pagamento</p>
+              <DateTimePicker mode="date" value={paymentDate} onChange={setPaymentDate} label="Data pagamento" className="mt-1" />
+            </div>
             <label className="block text-xs text-muted-foreground">Metodo di pagamento
               <Select value={paymentMethod} onChange={setPaymentMethod} className="mt-1" options={[{ value: '', label: 'Non specificato' }, { value: 'bonifico', label: 'Bonifico bancario' }, { value: 'contanti', label: 'Contanti' }, { value: 'carta', label: 'Carta' }, { value: 'paypal', label: 'PayPal' }, { value: 'altro', label: 'Altro' }]} />
             </label>
@@ -590,8 +591,8 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, payme
         </div>
         {period === 'custom' ? (
           <div className="flex gap-2">
-            <input type="date" value={customFrom} onChange={(event) => setCustomFrom(event.target.value)} className="min-w-0 flex-1 rounded-[12px] border border-border bg-card px-3 py-2 text-xs" aria-label="Data iniziale" />
-            <input type="date" value={customTo} onChange={(event) => setCustomTo(event.target.value)} className="min-w-0 flex-1 rounded-[12px] border border-border bg-card px-3 py-2 text-xs" aria-label="Data finale" />
+            <DateTimePicker mode="date" value={customFrom} onChange={setCustomFrom} label="Data iniziale" className="flex-1" />
+            <DateTimePicker mode="date" value={customTo} onChange={setCustomTo} label="Data finale" className="flex-1" />
           </div>
         ) : (
           <div className="flex items-center justify-between gap-2 px-1 text-xs text-muted-foreground">
@@ -704,9 +705,9 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, payme
                 <label className="block text-xs text-muted-foreground">Importo
                   <Input type="number" inputMode="decimal" min="0.01" step="0.01" max={selectedPartialDue.toFixed(2)} value={partialAmount} onChange={(event) => setPartialAmount(event.target.value)} placeholder="€" className="mt-1" required />
                 </label>
-                <label className="block text-xs text-muted-foreground">Data
-                  <Input type="date" value={partialDate} onChange={(event) => setPartialDate(event.target.value)} className="mt-1" required />
-                </label>
+                <div className="text-xs text-muted-foreground"><p>Data</p>
+                  <DateTimePicker mode="date" value={partialDate} onChange={setPartialDate} label="Data del pagamento parziale" className="mt-1" />
+                </div>
               </div>
               <p className="text-xs text-muted-foreground">Residuo del lavoro: <strong className="text-foreground">{formatCurrency(selectedPartialDue)}</strong></p>
               {partialPreview.length > 0 && (
