@@ -1,6 +1,6 @@
 /** Covers the main job, shift registration, payment and report user flows. */
 import { describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { JobsView } from '@/components/jobs/JobsView'
 import { RegisterView } from '@/components/register/RegisterView'
@@ -90,6 +90,28 @@ describe('main user workflows', () => {
     await user.click(screen.getByRole('button', { name: 'Registra ora' }))
 
     expect(onAddEntry).toHaveBeenCalledWith('job-1', entry.date, '09:00', '11:30', 15, 0, '')
+  })
+
+  it('keeps the end at least an hour after a later start and supports overnight shifts', async () => {
+    const user = userEvent.setup()
+    const onAddEntry = vi.fn().mockResolvedValue(undefined)
+
+    render(<RegisterView jobs={[job]} entries={[]} trashEntries={[]} recurringShifts={[]} onAddRecurringShift={noopAsync} onRemoveRecurringShift={noopAsync} onAddEntry={onAddEntry} onUpdateEntry={noopAsync} onDeleteEntry={noopAsync} onRestoreEntry={noopAsync} onPermanentlyDeleteEntry={noopAsync} onCreateJob={noopAsync} />)
+
+    await user.click(screen.getByRole('button', { name: 'Orario di inizio' }))
+    const startHours = screen.getByRole('spinbutton', { name: 'Ore' })
+    for (let index = 0; index < 5; index += 1) fireEvent.keyDown(startHours, { key: 'ArrowDown' })
+    await user.click(screen.getByRole('button', { name: 'Imposta orario' }))
+    expect(screen.getByRole('button', { name: 'Orario di fine' })).toHaveTextContent('22:00')
+
+    await user.click(screen.getByRole('button', { name: 'Orario di fine' }))
+    const endHours = screen.getByRole('spinbutton', { name: 'Ore' })
+    for (let index = 0; index < 12; index += 1) fireEvent.keyDown(endHours, { key: 'ArrowUp' })
+    await user.click(screen.getByRole('button', { name: 'Imposta orario' }))
+    expect(screen.getByText('Turno notturno: termina il giorno successivo.')).toBeVisible()
+
+    await user.click(screen.getByRole('button', { name: 'Registra ora' }))
+    expect(onAddEntry).toHaveBeenCalledWith('job-1', entry.date, '21:00', '10:00', 0, 0, '')
   })
 
   it('shows and confirms a recurring shift in the quick agenda widget', async () => {
@@ -313,7 +335,7 @@ describe('main user workflows', () => {
     expect(onMarkEntriesPaid).toHaveBeenCalledWith(['entry-1'], entry.date, null, null)
   })
 
-  it('edits and can cancel an already received payment with explicit confirmation', async () => {
+  it('edits and can cancel an already received payment from a confirmation sheet', async () => {
     const user = userEvent.setup()
     const paidEntry = { ...entry, paid: true, paidAt: `${entry.date}T12:00:00.000Z`, paymentMethod: 'contanti', paymentNote: 'Ricevuta' }
     const onUpdatePayment = vi.fn().mockResolvedValue(undefined)
@@ -326,8 +348,9 @@ describe('main user workflows', () => {
     expect(onUpdatePayment).toHaveBeenCalledWith('entry-1', entry.date, 'contanti', 'Ricevuta')
 
     await user.click(screen.getByRole('button', { name: 'Annulla pagamento' }))
-    await user.type(screen.getByRole('textbox', { name: 'Conferma annullamento pagamento' }), 'Annulla')
-    await user.click(screen.getByRole('button', { name: 'Conferma annullamento' }))
+    const cancelDialog = screen.getByRole('dialog', { name: 'Annullare questo incasso?' })
+    expect(within(cancelDialog).getByText(/Le ore registrate non verranno eliminate/)).toBeVisible()
+    await user.click(within(cancelDialog).getByRole('button', { name: 'Annulla incasso' }))
     expect(onCancelPayment).toHaveBeenCalledWith('entry-1')
   })
 
@@ -343,6 +366,38 @@ describe('main user workflows', () => {
 
     expect(screen.getAllByText('Babysitter').length).toBeGreaterThan(0)
     expect(screen.getAllByText(/30,00/).length).toBeGreaterThan(0)
+  })
+
+  it('resets the dashboard calendar to day one when its month changes', async () => {
+    const user = userEvent.setup()
+    render(<ReportView jobs={[job]} entries={[]} />)
+
+    await user.click(screen.getByRole('button', { name: 'Dashboard' }))
+
+    const previousMonth = new Date()
+    previousMonth.setDate(1)
+    previousMonth.setMonth(previousMonth.getMonth() - 1)
+    await user.click(screen.getByRole('button', { name: 'Mese precedente' }))
+    expect(screen.getByText(previousMonth.toLocaleDateString('it-IT', {
+      weekday: 'short',
+      day: 'numeric',
+      month: 'short',
+    }))).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: '15, 0 registrazioni' }))
+    expect(screen.getByText(new Date(
+      previousMonth.getFullYear(),
+      previousMonth.getMonth(),
+      15,
+    ).toLocaleDateString('it-IT', { weekday: 'short', day: 'numeric', month: 'short' }))).toBeInTheDocument()
+
+    previousMonth.setMonth(previousMonth.getMonth() - 1)
+    await user.click(screen.getByRole('button', { name: 'Mese precedente' }))
+    expect(screen.getByText(previousMonth.toLocaleDateString('it-IT', {
+      weekday: 'short',
+      day: 'numeric',
+      month: 'short',
+    }))).toBeInTheDocument()
   })
 
   it('filters report and exported message to unpaid entries by default and allows toggling all', async () => {
@@ -406,6 +461,7 @@ describe('main user workflows', () => {
 
     render(<PaymentsView jobs={[job]} entries={[entry]} payments={[]} onMarkEntriesPaid={noopPayment} onRecordPartialPayment={noopRecordPartialPayment} onCancelPaymentTransaction={noopPayment} onUpdatePayment={noopAsync} onCancelPayment={noopAsync} />)
     await user.click(screen.getByRole('button', { name: 'Acconto' }))
+    expect(screen.getByRole('dialog', { name: 'Registra un acconto' })).toBeVisible()
     await user.type(screen.getByRole('spinbutton', { name: 'Importo acconto' }), '10')
     await user.click(screen.getByRole('button', { name: 'Salva acconto' }))
 
@@ -418,10 +474,38 @@ describe('main user workflows', () => {
 
     render(<PaymentsView jobs={[job]} entries={[entry]} payments={[]} onMarkEntriesPaid={noopPayment} onRecordPartialPayment={onRecordPartialPayment} onCancelPaymentTransaction={noopPayment} onUpdatePayment={noopAsync} onCancelPayment={noopAsync} />)
     await user.click(screen.getByRole('button', { name: 'Registra' }))
+    expect(screen.getByRole('dialog', { name: 'Registra un pagamento parziale' })).toBeVisible()
     await user.type(screen.getByRole('spinbutton', { name: 'Importo' }), '10')
     await user.click(screen.getByRole('button', { name: /Registra 10,00/ }))
 
     expect(onRecordPartialPayment).toHaveBeenCalledWith(job.id, 10, entry.date, null, null)
+  })
+
+  it('explains and confirms cancelling an income from payment history', async () => {
+    const user = userEvent.setup()
+    const onCancelPaymentTransaction = vi.fn().mockResolvedValue(true)
+    const payment = {
+      id: 'payment-1',
+      jobId: job.id,
+      amount: 10,
+      paidAt: entry.date,
+      paymentMethod: 'contanti',
+      paymentNote: null,
+      status: 'completed' as const,
+      cancelledAt: null,
+      createdAt: `${entry.date}T12:00:00.000Z`,
+      events: [],
+      allocations: [{ entryId: entry.id, amount: 10 }],
+    }
+
+    render(<PaymentsView jobs={[job]} entries={[entry]} payments={[payment]} onMarkEntriesPaid={noopPayment} onRecordPartialPayment={noopRecordPartialPayment} onCancelPaymentTransaction={onCancelPaymentTransaction} onUpdatePayment={noopAsync} onCancelPayment={noopAsync} />)
+    await user.click(screen.getByRole('button', { name: 'Cronologia incassi (1)' }))
+    await user.click(screen.getByRole('button', { name: 'Annulla incasso' }))
+    const cancelDialog = screen.getByRole('dialog', { name: 'Annullare questo incasso?' })
+    expect(within(cancelDialog).getByText(/tornerà tra gli importi da ricevere/)).toBeVisible()
+    await user.click(within(cancelDialog).getByRole('button', { name: 'Annulla incasso' }))
+
+    expect(onCancelPaymentTransaction).toHaveBeenCalledWith(payment.id)
   })
 
   it('does not re-list legacy fully paid entries while the partial-payment migration is pending', () => {

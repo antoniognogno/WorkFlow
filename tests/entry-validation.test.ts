@@ -18,10 +18,18 @@ describe('work entry warnings', () => {
       start: entry.start,
       end: entry.end,
     }, [entry])).toEqual([
-      'L’orario di fine è precedente a quello di inizio: verifica che sia un turno notturno.',
       'Esiste già una registrazione identica per questo lavoro e orario.',
       'Questo turno si sovrappone a un’altra registrazione.',
     ])
+  })
+
+  it('accepts a shift that ends the following day without a warning', () => {
+    expect(getEntryWarnings({
+      jobId: 'job-1',
+      date: '2026-12-07',
+      start: '21:00',
+      end: '10:00',
+    }, [])).toEqual([])
   })
 
   it('detects an overlap with an overnight entry on the following day', () => {

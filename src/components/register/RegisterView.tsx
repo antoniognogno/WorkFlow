@@ -79,6 +79,20 @@ const normalizeTimeInput = (value: string) => {
   return `${hours}:${minutes}`
 }
 
+const adjustEndTimeAfterStart = (start: string, end: string) => {
+  const [startHour, startMinute] = start.split(':').map(Number)
+  const [endHour, endMinute] = end.split(':').map(Number)
+  const startTotal = startHour * 60 + startMinute
+  const endTotal = endHour * 60 + endMinute
+  if (!Number.isFinite(startTotal) || !Number.isFinite(endTotal) || startTotal <= endTotal) return end
+
+  const adjustedEnd = (startTotal + 60) % 1440
+  return `${String(Math.floor(adjustedEnd / 60)).padStart(2, '0')}:${String(adjustedEnd % 60).padStart(2, '0')}`
+}
+
+const formatShiftTimeRange = (start: string, end: string) =>
+  `${start}–${end}${end < start ? ' (+1 giorno)' : ''}`
+
 const formatTrashAge = (deletedAt?: string | null) => {
   if (!deletedAt) return 'Nel cestino'
   const deleted = new Date(deletedAt)
@@ -134,6 +148,15 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   const totalPay = (items: Entry[]) => items.reduce((sum, entry) => sum + (entry.minutes / 60) * entry.rate + (entry.overtimeMinutes / 60) * (entry.overtimeRate || entry.rate), 0)
 
   const updateForm = (key: keyof typeof form, value: string) => setForm((current) => ({ ...current, [key]: value }))
+  const updateFormStart = (value: string) => setForm((current) => ({
+    ...current,
+    start: value,
+    end: adjustEndTimeAfterStart(value, current.end),
+  }))
+  const updateRecurringStart = (value: string) => {
+    setNewShiftStart(value)
+    setNewShiftEnd((current) => adjustEndTimeAfterStart(value, current))
+  }
   const submitEntry = async (event: React.FormEvent) => {
     event.preventDefault()
     const date = form.date
@@ -298,16 +321,34 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
           <div className="space-y-2">
             <DateTimePicker mode="date" value={form.date} onChange={(value) => updateForm('date', value)} label="Data registrazione" />
             <div className="grid min-w-0 grid-cols-2 gap-2">
-              <DateTimePicker mode="time" value={form.start} onChange={(value) => updateForm('start', value)} label="Orario di inizio" />
+              <DateTimePicker mode="time" value={form.start} onChange={updateFormStart} label="Orario di inizio" />
               <DateTimePicker mode="time" value={form.end} onChange={(value) => updateForm('end', value)} label="Orario di fine" />
             </div>
           </div>
+          {normalizeTimeInput(form.start) && normalizeTimeInput(form.end) && form.end < form.start && (
+            <p className="rounded-xl bg-primary/8 px-3 py-2 text-[11px] font-medium text-primary">
+              Turno notturno: termina il giorno successivo.
+            </p>
+          )}
           <div className="grid grid-cols-2 gap-2">
             <label className="text-xs font-medium text-muted-foreground">Pausa / riposo (min)<Input className="mt-1" inputMode="numeric" type="number" min="0" step="5" value={form.breakMinutes} onChange={(event) => updateForm('breakMinutes', event.target.value)} /></label>
             <label className="text-xs font-medium text-muted-foreground">Straordinari (min)<Input className="mt-1" inputMode="numeric" type="number" min="0" step="15" value={form.overtimeMinutes} onChange={(event) => updateForm('overtimeMinutes', event.target.value)} /></label>
           </div>
           {selectedJob?.overtimeEnabled && <p className="text-xs text-muted-foreground">Straordinari pagati {selectedJob.overtimeMultiplier}× ({formatCurrency(overtimeRateForDate(selectedJob.rateHistory ?? [], selectedJob, activeDate))}/h)</p>}
-          {selectedJob?.presets.length ? <div className="flex flex-wrap gap-1.5">{selectedJob.presets.map((preset) => <button key={preset.id} type="button" onClick={() => setForm((current) => ({ ...current, start: preset.start, end: preset.end }))} className="rounded-full border border-border/80 bg-surface-raised/70 px-3 py-1.5 text-xs font-semibold text-foreground transition-transform active:scale-95 hover:border-primary/50">{preset.start} – {preset.end}</button>)}</div> : null}
+          {selectedJob?.presets.length ? (
+            <div className="flex flex-wrap gap-1.5">
+              {selectedJob.presets.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => setForm((current) => ({ ...current, start: preset.start, end: preset.end }))}
+                  className="rounded-full border border-border/80 bg-surface-raised/70 px-3 py-1.5 text-xs font-semibold text-foreground transition-transform active:scale-95 hover:border-primary/50"
+                >
+                  {formatShiftTimeRange(preset.start, preset.end)}
+                </button>
+              ))}
+            </div>
+          ) : null}
           {(() => {
             const startNorm = normalizeTimeInput(form.start)
             const endNorm = normalizeTimeInput(form.end)
@@ -396,7 +437,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                   <div key={shift.id} className="flex items-center justify-between gap-2 py-2 first:pt-0 last:pb-0">
                     <div className="min-w-0">
                       <p className="truncate text-xs font-bold">{job?.name ?? 'Lavoro'}{job?.client ? ` · ${job.client}` : ''}</p>
-                      <p className="text-[11px] text-muted-foreground">{shift.start}–{shift.end}{shift.breakMinutes ? ` · pausa ${shift.breakMinutes} min` : ''}</p>
+                      <p className="text-[11px] text-muted-foreground">{formatShiftTimeRange(shift.start, shift.end)}{shift.breakMinutes ? ` · pausa ${shift.breakMinutes} min` : ''}</p>
                     </div>
                     {alreadyLogged ? (
                       <span className="inline-flex items-center gap-1 rounded-full bg-success/12 px-2.5 py-1 text-[11px] font-semibold text-success">
@@ -423,7 +464,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                   job.presets.map((preset) => ({
                     id: preset.id,
                     jobId: job.id,
-                    label: `${job.name} · ${preset.start}–${preset.end}`,
+                    label: `${job.name} · ${formatShiftTimeRange(preset.start, preset.end)}`,
                     start: preset.start,
                     end: preset.end,
                   })),
@@ -435,7 +476,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                   acc.push({
                     key,
                     jobId: entry.jobId,
-                    label: `${job?.name ?? 'Lavoro'} · ${entry.start}–${entry.end}`,
+                    label: `${job?.name ?? 'Lavoro'} · ${formatShiftTimeRange(entry.start, entry.end)}`,
                     start: entry.start,
                     end: entry.end,
                     breakMinutes: entry.breakMinutes,
@@ -512,13 +553,14 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                 <div className="grid grid-cols-2 gap-2">
                   <label className="block text-[11px] font-semibold text-muted-foreground">
                     Ora inizio
-                    <DateTimePicker mode="time" value={newShiftStart} onChange={setNewShiftStart} label="Inizio turno ricorrente" className="mt-1" />
+                    <DateTimePicker mode="time" value={newShiftStart} onChange={updateRecurringStart} label="Inizio turno ricorrente" className="mt-1" />
                   </label>
                   <label className="block text-[11px] font-semibold text-muted-foreground">
                     Ora fine
                     <DateTimePicker mode="time" value={newShiftEnd} onChange={setNewShiftEnd} label="Fine turno ricorrente" className="mt-1" />
                   </label>
                 </div>
+                {newShiftEnd < newShiftStart && <p className="text-[11px] font-medium text-primary">Il turno termina il giorno successivo.</p>}
                 <div className="flex items-end gap-2">
                   <label className="flex-1 text-[11px] font-semibold text-muted-foreground">
                     Pausa (minuti)
@@ -536,7 +578,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                     const dayLabel = WEEKDAY_OPTIONS.find((item) => Number(item.value) === shift.weekday)?.label ?? ''
                     return (
                       <div key={shift.id} className="flex items-center justify-between py-2 text-xs">
-                        <span><strong>{dayLabel}</strong> · {job?.name ?? 'Lavoro'} ({shift.start}–{shift.end})</span>
+                        <span><strong>{dayLabel}</strong> · {job?.name ?? 'Lavoro'} ({formatShiftTimeRange(shift.start, shift.end)})</span>
                         <button type="button" onClick={() => removeRecurringShift(shift.id)} className="p-1 text-destructive" aria-label={`Rimuovi turno ${dayLabel}`}>
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -574,7 +616,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <p className="truncate text-sm font-bold">{job?.name ?? 'Lavoro'}{job?.client ? ` · ${job.client}` : ''}</p>
-                      <p className="mt-0.5 text-[11px] text-muted-foreground">{formatDateItalian(entry.date)} · {entry.start}–{entry.end}</p>
+                      <p className="mt-0.5 text-[11px] text-muted-foreground">{formatDateItalian(entry.date)} · {formatShiftTimeRange(entry.start, entry.end)}</p>
                     </div>
                     {amount === 0 ? (
                       <p className="shrink-0 text-xs font-semibold text-muted-foreground">Non retribuito</p>
@@ -641,7 +683,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
                   <div className="rounded-2xl border border-border bg-background/60 p-3">
                     <p className="text-sm font-bold">{job?.name ?? 'Lavoro'}{job?.client ? ` · ${job.client}` : ''}</p>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      {formatDateItalian(trashConfirmation.entry.date)} · {trashConfirmation.entry.start}–{trashConfirmation.entry.end}
+                      {formatDateItalian(trashConfirmation.entry.date)} · {formatShiftTimeRange(trashConfirmation.entry.start, trashConfirmation.entry.end)}
                     </p>
                     <p className="mt-1 text-xs text-muted-foreground">
                       {formatDuration(trashConfirmation.entry.minutes)} lavorate{trashConfirmation.entry.overtimeMinutes ? ` + ${formatDuration(trashConfirmation.entry.overtimeMinutes)} extra` : ''}

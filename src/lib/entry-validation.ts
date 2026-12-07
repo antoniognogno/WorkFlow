@@ -29,10 +29,6 @@ export const getEntryWarnings = (draft: EntryDraft, entries: EntryTimeRange[]): 
   const warnings: string[] = []
   const activeEntries = entries.filter((entry) => !entry.deletedAt && entry.id !== draft.id)
 
-  if (draft.end <= draft.start) {
-    warnings.push('L’orario di fine è precedente a quello di inizio: verifica che sia un turno notturno.')
-  }
-
   if (activeEntries.some((entry) =>
     entry.jobId === draft.jobId
     && entry.date === draft.date

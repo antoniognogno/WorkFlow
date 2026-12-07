@@ -1,5 +1,5 @@
 /** Builds period-based work and earnings reports with client filters and CSV export. */
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useMemo, useState } from 'react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -97,7 +97,7 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
     localStorage.getItem('workflow-report-view') === 'dashboard' ? 'dashboard' : 'detail',
   )
   const [goals] = useState(() => loadGoals())
-  const [selectedCalendarDate, setSelectedCalendarDate] = useState(() => toIsoDate(new Date()))
+  const [selectedCalendarDay, setSelectedCalendarDay] = useState(() => new Date().getDate())
   const [dashboardMonthOffset, setDashboardMonthOffset] = useState(0)
   const [period, setPeriod] = useState<Period>('last30')
   const [offset, setOffset] = useState(0)
@@ -173,13 +173,27 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
     localStorage.getItem('tpl_tot') || localStorage.getItem('report_total_template') || 'Totale: {ore} = {euro}'
   )
 
-  useEffect(() => {
-    const selectedMonth = new Date()
-    selectedMonth.setMonth(selectedMonth.getMonth() + dashboardMonthOffset)
-    const year = selectedMonth.getFullYear()
-    const month = String(selectedMonth.getMonth() + 1).padStart(2, '0')
-    setSelectedCalendarDate(`${year}-${month}-01`)
+  const dashboardMonthDate = useMemo(() => {
+    const date = new Date()
+    date.setDate(1)
+    date.setHours(12, 0, 0, 0)
+    date.setMonth(date.getMonth() + dashboardMonthOffset)
+    return date
   }, [dashboardMonthOffset])
+  const selectedCalendarDate = toIsoDate(new Date(
+    dashboardMonthDate.getFullYear(),
+    dashboardMonthDate.getMonth(),
+    Math.min(
+      selectedCalendarDay,
+      new Date(dashboardMonthDate.getFullYear(), dashboardMonthDate.getMonth() + 1, 0).getDate(),
+    ),
+    12,
+  ))
+
+  const changeDashboardMonth = (nextOffset: number) => {
+    if (nextOffset !== dashboardMonthOffset) setSelectedCalendarDay(1)
+    setDashboardMonthOffset(nextOffset)
+  }
 
   const getRollingRange = (days: number): [string, string] => {
     const end = new Date()
@@ -193,11 +207,13 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
       ? getRollingRange(30)
       : getPeriodRange(period, offset, customFrom, customTo)
 
-  const getJob = (id: string): Job =>
-    jobs.find((j) => j.id === id) || { id: '', name: '?', client: '', rate: 0, color: getDefaultJobColor(0) }
+  const jobsById = useMemo(() => new Map(jobs.map((job): [string, Job] => [job.id, job])), [jobs])
+  const getJob = useCallback((id: string): Job =>
+    jobsById.get(id) ?? { id: '', name: '?', client: '', rate: 0, color: getDefaultJobColor(0) },
+  [jobsById])
 
   // Filtro temporale ed entità
-  const filteredEntries = entries
+  const filteredEntries = useMemo(() => entries
     .filter((e) => {
       const matchDate = e.date >= startDate && e.date <= endDate
       if (!matchDate) return false
@@ -207,7 +223,8 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
       if (filter.startsWith('c:')) return getJob(e.jobId).client === filter.slice(2)
       return true
     })
-    .sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start))
+    .sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start)),
+  [entries, filter, getJob, endDate, onlyUnpaid, startDate])
 
   const totalMinutes = filteredEntries.reduce((acc, cur) => acc + cur.minutes + cur.overtimeMinutes, 0)
   const totalPay = filteredEntries.reduce((acc, cur) => acc + (onlyUnpaid ? getEntryOutstandingAmount(cur) : getEntryAmount(cur)), 0)
@@ -271,10 +288,10 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
   }, [entries, endDate, onlyUnpaid, startDate, totalPay])
 
   const dashboard = useMemo(() => {
-    const now = new Date()
-    now.setMonth(now.getMonth() + dashboardMonthOffset)
+    const now = new Date(dashboardMonthDate)
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1, 12)
     const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0, 12)
+    now.setDate(Math.min(new Date().getDate(), monthEnd.getDate()))
     const monthFrom = toIsoDate(monthStart)
     const monthTo = toIsoDate(monthEnd)
     const monthEntries = entries.filter((entry) => entry.date >= monthFrom && entry.date <= monthTo)
@@ -430,7 +447,7 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
         }
       })(),
     }
-  }, [dashboardMonthOffset, entries, goals, jobs])
+  }, [dashboardMonthDate, entries, getJob, goals, jobs])
 
   // Generatore testo messaggio
   const buildMessage = (targetEntries: Entry[], clientLabel?: string) => {
@@ -502,7 +519,7 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
       groups.set(clientName, current)
     })
     return Array.from(groups.values()).sort((first, second) => second.pay - first.pay)
-  }, [filteredEntries, jobs, onlyUnpaid])
+  }, [filteredEntries, getJob, onlyUnpaid])
 
   const handleExportCsv = () => {
     const rows = filteredEntries.map((entry) => {
@@ -1009,21 +1026,21 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
                 <DateTimePicker
                   mode="month"
                   label="Seleziona mese dashboard"
-                  value={`${new Date(new Date().setMonth(new Date().getMonth() + dashboardMonthOffset)).getFullYear()}-${String(new Date(new Date().setMonth(new Date().getMonth() + dashboardMonthOffset)).getMonth() + 1).padStart(2, '0')}`}
+                  value={`${dashboardMonthDate.getFullYear()}-${String(dashboardMonthDate.getMonth() + 1).padStart(2, '0')}`}
                   onChange={(value) => {
                     const [year, month] = value.split('-').map(Number)
                     if (!year || !month) return
                     const now = new Date()
-                    setDashboardMonthOffset((year - now.getFullYear()) * 12 + (month - 1 - now.getMonth()))
+                    changeDashboardMonth((year - now.getFullYear()) * 12 + (month - 1 - now.getMonth()))
                   }}
                   className="dashboard-month-picker mt-2 h-9 rounded-xl"
                 />
               </div>
               <div className="flex items-center gap-1">
-                <Button variant="outline" size="icon" className="h-9 w-9 rounded-xl" onClick={() => setDashboardMonthOffset((offset) => offset - 1)} aria-label="Mese precedente">
+                <Button variant="outline" size="icon" className="h-9 w-9 rounded-xl" onClick={() => changeDashboardMonth(dashboardMonthOffset - 1)} aria-label="Mese precedente">
                   <ChevronLeft className="h-4 w-4" />
                 </Button>
-                <Button variant="outline" size="icon" className="h-9 w-9 rounded-xl" onClick={() => setDashboardMonthOffset((offset) => offset + 1)} disabled={dashboardMonthOffset >= 0} aria-label="Mese successivo">
+                <Button variant="outline" size="icon" className="h-9 w-9 rounded-xl" onClick={() => changeDashboardMonth(dashboardMonthOffset + 1)} disabled={dashboardMonthOffset >= 0} aria-label="Mese successivo">
                   <ChevronRight className="h-4 w-4" />
                 </Button>
               </div>
@@ -1136,7 +1153,7 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
                           <button
                             key={date}
                             type="button"
-                            onClick={() => setSelectedCalendarDate(date)}
+                            onClick={() => setSelectedCalendarDay(day)}
                             className={`relative flex aspect-square min-h-10 flex-col items-center justify-center rounded-[10px] text-xs font-semibold transition-[background-color,border-color,color,transform,box-shadow] duration-180 active:scale-95 ${
                               active
                                 ? 'bg-primary text-primary-foreground shadow-[0_6px_16px_rgba(122,166,189,0.24)]'

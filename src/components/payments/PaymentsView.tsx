@@ -50,6 +50,10 @@ interface Entry {
   paymentNote: string | null
 }
 
+type PaymentCancellation =
+  | { type: 'entry'; entry: Entry }
+  | { type: 'transaction'; payment: Payment }
+
 interface PaymentsViewProps {
   jobs: Job[]
   entries: Entry[]
@@ -110,8 +114,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, payme
   const [editPaymentDate, setEditPaymentDate] = useState('')
   const [editPaymentMethod, setEditPaymentMethod] = useState('')
   const [editPaymentNote, setEditPaymentNote] = useState('')
-  const [cancelPaymentId, setCancelPaymentId] = useState<string | null>(null)
-  const [cancelConfirmation, setCancelConfirmation] = useState('')
+  const [paymentCancellation, setPaymentCancellation] = useState<PaymentCancellation | null>(null)
   const [advances, setAdvances] = useState<PaymentAdvance[]>(loadAdvances)
   const [showAdvanceForm, setShowAdvanceForm] = useState(false)
   const [advanceClient, setAdvanceClient] = useState('')
@@ -125,8 +128,6 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, payme
   const [showPaymentHistory, setShowPaymentHistory] = useState(false)
   const [showPartialForm, setShowPartialForm] = useState(false)
   const [showPartialDetails, setShowPartialDetails] = useState(false)
-  const [cancelTransactionId, setCancelTransactionId] = useState<string | null>(null)
-  const [transactionConfirmation, setTransactionConfirmation] = useState('')
 
   const saveAdvances = (next: PaymentAdvance[]) => {
     setAdvances(next)
@@ -241,7 +242,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, payme
     setEditPaymentDate(entry.paidAt?.slice(0, 10) ?? entry.date)
     setEditPaymentMethod(entry.paymentMethod ?? '')
     setEditPaymentNote(entry.paymentNote ?? '')
-    setCancelPaymentId(null)
+    setPaymentCancellation(null)
   }
 
   const savePaymentEdit = async () => {
@@ -251,15 +252,18 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, payme
   }
 
   const confirmPaymentCancellation = async () => {
-    if (!cancelPaymentId || cancelConfirmation !== 'Annulla') return
-    await onCancelPayment(cancelPaymentId)
-    setCancelPaymentId(null)
-    setCancelConfirmation('')
+    if (!paymentCancellation) return
+    if (paymentCancellation.type === 'entry') {
+      await onCancelPayment(paymentCancellation.entry.id)
+    } else {
+      const cancelled = await onCancelPaymentTransaction(paymentCancellation.payment.id)
+      if (!cancelled) return
+    }
+    setPaymentCancellation(null)
   }
 
   const renderPaidEntry = (entry: Entry) => {
     const isEditing = editingPaymentId === entry.id
-    const isCancelling = cancelPaymentId === entry.id
     const managedByLedger = payments.some((payment) =>
       payment.status === 'completed' && payment.allocations.some((allocation) => allocation.entryId === entry.id),
     )
@@ -299,22 +303,11 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, payme
           {!isEditing && !managedByLedger && (
             <div className="flex shrink-0 flex-col gap-1">
               <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => beginPaymentEdit(entry)} aria-label="Modifica dettagli pagamento"><Pencil className="h-3.5 w-3.5" /></Button>
-              <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={() => { setCancelPaymentId(entry.id); setCancelConfirmation('') }} aria-label="Annulla pagamento"><WalletCards className="h-3.5 w-3.5" /></Button>
+              <Button variant="ghost" size="icon" className="h-8 w-8 bg-destructive/10 text-destructive hover:bg-destructive hover:text-destructive-foreground" onClick={() => setPaymentCancellation({ type: 'entry', entry })} aria-label="Annulla pagamento"><WalletCards className="h-3.5 w-3.5" /></Button>
             </div>
           )}
         </div>
         {managedByLedger && <p className="mt-2 text-[10px] text-muted-foreground">Gestisci questo incasso dalla cronologia pagamenti.</p>}
-        {isCancelling && (
-          <div className="mt-3 rounded-xl border border-destructive/60 bg-destructive/10 p-3 text-xs">
-            <p className="font-semibold text-destructive">Le ore resteranno, ma questo importo tornerà tra quelli da ricevere.</p>
-            <p className="mt-1 text-muted-foreground">Scrivi esattamente <strong>Annulla</strong> per confermare.</p>
-            <input value={cancelConfirmation} onChange={(event) => setCancelConfirmation(event.target.value)} placeholder="Scrivi Annulla" className="select-modern mt-2" aria-label="Conferma annullamento pagamento" />
-            <div className="mt-2 grid grid-cols-2 gap-2">
-              <Button size="sm" className="bg-destructive text-destructive-foreground hover:bg-destructive/90" disabled={cancelConfirmation !== 'Annulla'} onClick={() => void confirmPaymentCancellation()}>Conferma annullamento</Button>
-              <Button size="sm" variant="outline" onClick={() => setCancelPaymentId(null)}>Indietro</Button>
-            </div>
-          </div>
-        )}
       </div>
     )
   }
@@ -525,6 +518,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, payme
       setPartialNote('')
       setPartialMethod('')
       setPartialDate(toIsoDate(new Date()))
+      setShowPartialDetails(false)
       setShowPartialForm(false)
     }
   }
@@ -543,7 +537,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, payme
 
       <div className="grid grid-cols-2 gap-2.5">
         <Card><CardContent className="px-3.5 py-3"><p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Ricevuto</p><p className="mt-1 text-xl font-black text-success">{formatCurrency(receivedThisMonth)}</p><p className="mt-0.5 text-[10px] text-muted-foreground">Questo mese</p></CardContent></Card>
-        <Card><CardContent className="px-3.5 py-3"><p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Da ricevere</p><p className="mt-1 text-xl font-black text-primary">{formatCurrency(dueThisMonth)}</p><p className="mt-0.5 text-[10px] text-muted-foreground">{totalAllAdvances > 0 ? `Residuo: ${formatCurrency(Math.max(0, dueThisMonth - totalAllAdvances))}` : 'Questo mese'}</p></CardContent></Card>
+        <Card><CardContent className="px-3.5 py-3"><p className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Da ricevere</p><p className="mt-1 text-xl font-black text-primary">{formatCurrency(dueThisMonth)}</p><p className="mt-0.5 text-[10px] text-muted-foreground">{totalAllAdvances > 0 ? `Ancora da ricevere: ${formatCurrency(Math.max(0, dueThisMonth - totalAllAdvances))}` : 'Questo mese'}</p></CardContent></Card>
       </div>
 
       <Card className="border-primary/40">
@@ -687,88 +681,51 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, payme
               <p className="text-sm font-bold">Pagamenti parziali</p>
               <p className="text-xs text-muted-foreground">Gli importi vengono assegnati alle ore più vecchie del lavoro.</p>
             </div>
-            <Button type="button" variant="outline" size="sm" className="shrink-0 rounded-full" disabled={jobsWithDue.length === 0} onClick={() => setShowPartialForm((value) => !value)}>
-              <Plus className="mr-1 h-3.5 w-3.5" /> {showPartialForm ? 'Chiudi' : 'Registra'}
+            <Button type="button" variant="outline" size="sm" className="shrink-0 rounded-full" disabled={jobsWithDue.length === 0} onClick={() => setShowPartialForm(true)}>
+              <Plus className="mr-1 h-3.5 w-3.5" /> Registra
             </Button>
           </div>
-          {showPartialForm && (
-            <form onSubmit={(event) => void submitPartialPayment(event)} className="space-y-3 rounded-[14px] border border-border/70 bg-surface-raised/50 p-3">
-              <label className="block text-xs text-muted-foreground">Lavoro
-                <Select
-                  value={selectedPartialJob?.id ?? ''}
-                  onChange={(value) => { setPartialJobId(value); setPartialAmount('') }}
-                  className="mt-1"
-                  options={jobsWithDue.map((job) => ({ value: job.id, label: `${job.name}${job.client ? ` · ${job.client}` : ''}` }))}
-                />
-              </label>
-              <div className="grid grid-cols-2 gap-2">
-                <label className="block text-xs text-muted-foreground">Importo
-                  <Input type="number" inputMode="decimal" min="0.01" step="0.01" max={selectedPartialDue.toFixed(2)} value={partialAmount} onChange={(event) => setPartialAmount(event.target.value)} placeholder="€" className="mt-1" required />
-                </label>
-                <div className="text-xs text-muted-foreground"><p>Data</p>
-                  <DateTimePicker mode="date" value={partialDate} onChange={setPartialDate} label="Data del pagamento parziale" className="mt-1" />
-                </div>
-              </div>
-              <p className="text-xs text-muted-foreground">Residuo del lavoro: <strong className="text-foreground">{formatCurrency(selectedPartialDue)}</strong></p>
-              {partialPreview.length > 0 && (
-                <div className="space-y-1 rounded-xl bg-card/80 p-2.5 text-xs">
-                  <p className="font-semibold">Ripartizione prevista</p>
-                  {partialPreview.map((allocation) => {
-                    const entry = selectedPartialEntries.find((item) => item.id === allocation.entryId)
-                    return <p key={allocation.entryId} className="flex justify-between gap-2 text-muted-foreground"><span>{entry ? formatDateItalian(entry.date) : 'Registrazione'}</span><span>{formatCurrency(allocation.amount)}</span></p>
-                  })}
-                </div>
-              )}
-              <button type="button" onClick={() => setShowPartialDetails((value) => !value)} className="text-xs font-semibold text-primary">
-                {showPartialDetails ? 'Nascondi dettagli' : 'Metodo e nota (facoltativi)'}
-              </button>
-              {showPartialDetails && <div className="space-y-2">
-                <Select value={partialMethod} onChange={setPartialMethod} options={[{ value: '', label: 'Metodo non specificato' }, { value: 'bonifico', label: 'Bonifico bancario' }, { value: 'contanti', label: 'Contanti' }, { value: 'carta', label: 'Carta' }, { value: 'paypal', label: 'PayPal' }, { value: 'altro', label: 'Altro' }]} />
-                <Input value={partialNote} onChange={(event) => setPartialNote(event.target.value)} placeholder="Nota o riferimento" maxLength={120} />
-              </div>}
-              <Button type="submit" className="w-full" disabled={!selectedPartialJob || !Number.isFinite(partialAmountValue) || partialAmountValue <= 0 || partialAmountValue > selectedPartialDue}>
-                Registra {partialAmountValue > 0 ? formatCurrency(partialAmountValue) : 'pagamento'}
-              </Button>
-            </form>
-          )}
-          <div className="border-t border-border/60 pt-3">
-            <button type="button" onClick={() => setShowPaymentHistory((value) => !value)} className="flex w-full items-center justify-between text-sm font-semibold">
-              <span>Cronologia ({payments.length})</span>
-              <ChevronDown className={`h-4 w-4 text-muted-foreground transition-transform ${showPaymentHistory ? 'rotate-180' : ''}`} />
-            </button>
-            {showPaymentHistory && <div className="mt-3 space-y-2">
-              {payments.length === 0 ? <p className="py-3 text-center text-xs text-muted-foreground">Non ci sono ancora pagamenti registrati.</p> : [...payments].sort((first, second) => second.paidAt.localeCompare(first.paidAt)).map((payment) => {
-                const job = getJob(payment.jobId)
-                return (
-                  <div key={payment.id} className="rounded-xl border border-border/60 bg-surface-raised/35 p-3">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-semibold">{job?.name ?? 'Lavoro'}</p>
-                        <p className="text-xs text-muted-foreground">{formatDateItalian(payment.paidAt)}{payment.paymentMethod ? ` · ${payment.paymentMethod}` : ''}</p>
-                        {payment.paymentNote && <p className="mt-1 text-xs text-muted-foreground">{payment.paymentNote}</p>}
-                      </div>
-                      <div className="text-right">
-                        <p className={`text-sm font-bold ${payment.status === 'completed' ? 'text-success' : 'text-muted-foreground line-through'}`}>{formatCurrency(payment.amount)}</p>
-                        <p className="text-[10px] text-muted-foreground">{payment.status === 'completed' ? 'Registrato' : 'Annullato'}</p>
-                      </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardContent className="p-4">
+          <button type="button" onClick={() => setShowPaymentHistory((value) => !value)} className="flex w-full items-center justify-between text-sm font-semibold">
+            <span>Cronologia incassi ({payments.length})</span>
+            <ChevronDown className={`h-4 w-4 text-muted-foreground transition-transform ${showPaymentHistory ? 'rotate-180' : ''}`} />
+          </button>
+          {showPaymentHistory && <div className="mt-3 space-y-2 border-t border-border/60 pt-3">
+            {payments.length === 0 ? <p className="py-3 text-center text-xs text-muted-foreground">Non ci sono ancora pagamenti registrati.</p> : [...payments].sort((first, second) => second.paidAt.localeCompare(first.paidAt)).map((payment) => {
+              const job = getJob(payment.jobId)
+              return (
+                <div key={payment.id} className="rounded-xl border border-border/60 bg-surface-raised/35 p-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-semibold">{job?.name ?? 'Lavoro'}</p>
+                      <p className="text-xs text-muted-foreground">{formatDateItalian(payment.paidAt)}{payment.paymentMethod ? ` · ${payment.paymentMethod}` : ''}</p>
+                      {payment.paymentNote && <p className="mt-1 text-xs text-muted-foreground">{payment.paymentNote}</p>}
                     </div>
-                    {payment.events.length > 0 && <div className="mt-2 border-t border-border/50 pt-2 text-[10px] text-muted-foreground">
-                      {payment.events.map((item) => <p key={item.id}>{item.eventType === 'created' ? 'Registrato' : 'Annullato'} · {new Date(item.createdAt).toLocaleString('it-IT')}</p>)}
-                    </div>}
-                    {payment.status === 'completed' && (cancelTransactionId === payment.id ? (
-                      <div className="mt-2 space-y-2">
-                        <Input value={transactionConfirmation} onChange={(event) => setTransactionConfirmation(event.target.value)} placeholder="Scrivi ANNULLA per confermare" aria-label="Conferma annullamento pagamento" />
-                        <div className="flex gap-2">
-                          <Button type="button" variant="outline" size="sm" className="flex-1 border-destructive bg-destructive text-destructive-foreground hover:bg-destructive/90" disabled={transactionConfirmation.trim().toUpperCase() !== 'ANNULLA'} onClick={() => void onCancelPaymentTransaction(payment.id).then((cancelled) => { if (cancelled) { setCancelTransactionId(null); setTransactionConfirmation('') } })}>Annulla pagamento</Button>
-                          <Button type="button" variant="outline" size="sm" onClick={() => { setCancelTransactionId(null); setTransactionConfirmation('') }}>Indietro</Button>
-                        </div>
-                      </div>
-                    ) : <button type="button" onClick={() => { setCancelTransactionId(payment.id); setTransactionConfirmation('') }} className="mt-2 text-xs font-semibold text-destructive">Annulla e ripristina il residuo</button>)}
+                    <div className="text-right">
+                      <p className={`text-sm font-bold ${payment.status === 'completed' ? 'text-success' : 'text-muted-foreground line-through'}`}>{formatCurrency(payment.amount)}</p>
+                      <p className="text-[10px] text-muted-foreground">{payment.status === 'completed' ? 'Registrato' : 'Annullato'}</p>
+                    </div>
                   </div>
-                )
-              })}
-            </div>}
-          </div>
+                  {payment.events.length > 0 && <div className="mt-2 border-t border-border/50 pt-2 text-[10px] text-muted-foreground">
+                    {payment.events.map((item) => <p key={item.id}>{item.eventType === 'created' ? 'Registrato' : 'Annullato'} · {new Date(item.createdAt).toLocaleString('it-IT')}</p>)}
+                  </div>}
+                  {payment.status === 'completed' && (
+                    <button
+                      type="button"
+                      onClick={() => setPaymentCancellation({ type: 'transaction', payment })}
+                      className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-destructive/10 px-3 py-1.5 text-xs font-semibold text-destructive transition-colors hover:bg-destructive hover:text-destructive-foreground"
+                    >
+                      <WalletCards className="h-3.5 w-3.5" /> Annulla incasso
+                    </button>
+                  )}
+                </div>
+              )
+            })}
+          </div>}
         </CardContent>
       </Card>
 
@@ -776,54 +733,19 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, payme
         <CardContent className="space-y-3 p-4">
           <div className="flex items-center justify-between">
             <div>
-              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Acconti e parziali</p>
+              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Acconti</p>
               <p className="text-xs text-muted-foreground">
-                Residuo da incassare: <strong className="text-foreground">{formatCurrency(visibleNetRemaining)}</strong>
+                Ancora da ricevere: <strong className="text-foreground">{formatCurrency(visibleNetRemaining)}</strong>
               </p>
             </div>
             <button
               type="button"
-              onClick={() => setShowAdvanceForm((value) => !value)}
+              onClick={() => setShowAdvanceForm(true)}
               className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-3 py-1 text-xs font-semibold text-primary active:scale-95"
             >
-              <Plus className="h-3.5 w-3.5" /> {showAdvanceForm ? 'Chiudi' : 'Acconto'}
+              <Plus className="h-3.5 w-3.5" /> Acconto
             </button>
           </div>
-          {showAdvanceForm && (
-            <form onSubmit={addAdvance} className="space-y-2 rounded-[14px] border border-border/70 bg-surface-raised/50 p-3">
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <Select
-                  value={advanceClient || (clientFilter !== 'all' ? clientFilter : availableAdvanceClients[0] || '')}
-                  onChange={setAdvanceClient}
-                  options={
-                    availableAdvanceClients.length > 0
-                      ? availableAdvanceClients.map((client) => ({ value: client, label: client }))
-                      : [{ value: 'Generale', label: 'Generale' }]
-                  }
-                />
-                <Input
-                  type="number"
-                  inputMode="decimal"
-                  min="0.5"
-                  step="0.5"
-                  value={advanceAmount}
-                  onChange={(e) => setAdvanceAmount(e.target.value)}
-                  placeholder="Importo €"
-                  aria-label="Importo acconto"
-                  required
-                />
-              </div>
-              <div className="flex gap-2">
-                <Input
-                  value={advanceNote}
-                  onChange={(e) => setAdvanceNote(e.target.value)}
-                  placeholder="Nota (facoltativa)"
-                  aria-label="Nota acconto"
-                />
-                <Button type="submit" size="sm" className="shrink-0">Salva acconto</Button>
-              </div>
-            </form>
-          )}
           {visibleAdvances.length > 0 && (
             <div className="divide-y divide-border/60 rounded-[14px] border border-border/60 bg-surface-raised/35 px-3">
               {visibleAdvances.map((adv) => (
@@ -851,6 +773,154 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, payme
           {showPaid && <div className="mt-3 space-y-2 border-t border-border/60 pt-3">{paidEntries.map(renderPaidEntry)}</div>}
         </CardContent>
       </Card>}
+
+      {showPartialForm && (
+        <div className="fixed inset-0 z-[80] flex items-end justify-center bg-black/55 p-3 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="partial-payment-title">
+          <Card className="sheet-enter max-h-[90dvh] w-full max-w-md overflow-y-auto">
+            <CardContent className="space-y-4 p-5">
+              <div>
+                <h3 id="partial-payment-title" className="font-bold">Registra un pagamento parziale</h3>
+                <p className="mt-1 text-xs text-muted-foreground">L’importo verrà assegnato prima alle ore più vecchie del lavoro.</p>
+              </div>
+              <form onSubmit={(event) => void submitPartialPayment(event)} className="space-y-3">
+                <label className="block text-xs text-muted-foreground">Lavoro
+                  <Select
+                    value={selectedPartialJob?.id ?? ''}
+                    onChange={(value) => { setPartialJobId(value); setPartialAmount('') }}
+                    className="mt-1"
+                    options={jobsWithDue.map((job) => ({ value: job.id, label: `${job.name}${job.client ? ` · ${job.client}` : ''}` }))}
+                  />
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="block text-xs text-muted-foreground">Importo
+                    <Input type="number" inputMode="decimal" min="0.01" step="0.01" max={selectedPartialDue.toFixed(2)} value={partialAmount} onChange={(event) => setPartialAmount(event.target.value)} placeholder="€" className="mt-1" required />
+                  </label>
+                  <div className="text-xs text-muted-foreground"><p>Data</p>
+                    <DateTimePicker mode="date" value={partialDate} onChange={setPartialDate} label="Data del pagamento parziale" className="mt-1" />
+                  </div>
+                </div>
+                <p className="rounded-xl bg-surface-raised/70 px-3 py-2 text-xs text-muted-foreground">
+                  Ancora da ricevere: <strong className="text-foreground">{formatCurrency(selectedPartialDue)}</strong>
+                </p>
+                {partialPreview.length > 0 && (
+                  <div className="space-y-1 rounded-xl border border-border/70 bg-background/60 p-3 text-xs">
+                    <p className="font-semibold">Ripartizione prevista</p>
+                    {partialPreview.map((allocation) => {
+                      const item = selectedPartialEntries.find((candidate) => candidate.id === allocation.entryId)
+                      return <p key={allocation.entryId} className="flex justify-between gap-2 text-muted-foreground"><span>{item ? formatDateItalian(item.date) : 'Registrazione'}</span><span>{formatCurrency(allocation.amount)}</span></p>
+                    })}
+                  </div>
+                )}
+                <button type="button" onClick={() => setShowPartialDetails((value) => !value)} className="text-xs font-semibold text-primary">
+                  {showPartialDetails ? 'Nascondi dettagli' : 'Metodo e nota (facoltativi)'}
+                </button>
+                {showPartialDetails && <div className="space-y-2">
+                  <Select value={partialMethod} onChange={setPartialMethod} options={[{ value: '', label: 'Metodo non specificato' }, { value: 'bonifico', label: 'Bonifico bancario' }, { value: 'contanti', label: 'Contanti' }, { value: 'carta', label: 'Carta' }, { value: 'paypal', label: 'PayPal' }, { value: 'altro', label: 'Altro' }]} />
+                  <Input value={partialNote} onChange={(event) => setPartialNote(event.target.value)} placeholder="Nota o riferimento" maxLength={120} />
+                </div>}
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <Button type="button" variant="outline" onClick={() => setShowPartialForm(false)}>Indietro</Button>
+                  <Button type="submit" disabled={!selectedPartialJob || !Number.isFinite(partialAmountValue) || partialAmountValue <= 0 || partialAmountValue > selectedPartialDue}>
+                    Registra {partialAmountValue > 0 ? formatCurrency(partialAmountValue) : 'pagamento'}
+                  </Button>
+                </div>
+              </form>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {showAdvanceForm && (
+        <div className="fixed inset-0 z-[80] flex items-end justify-center bg-black/55 p-3 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="advance-payment-title">
+          <Card className="sheet-enter w-full max-w-md">
+            <CardContent className="space-y-4 p-5">
+              <div>
+                <h3 id="advance-payment-title" className="font-bold">Registra un acconto</h3>
+                <p className="mt-1 text-xs text-muted-foreground">L’acconto verrà sottratto da quanto resta da ricevere per il cliente.</p>
+              </div>
+              <form onSubmit={addAdvance} className="space-y-3">
+                <label className="block text-xs text-muted-foreground">Cliente
+                  <Select
+                    value={advanceClient || (clientFilter !== 'all' ? clientFilter : availableAdvanceClients[0] || 'Generale')}
+                    onChange={setAdvanceClient}
+                    className="mt-1"
+                    options={
+                      availableAdvanceClients.length > 0
+                        ? availableAdvanceClients.map((client) => ({ value: client, label: client }))
+                        : [{ value: 'Generale', label: 'Generale' }]
+                    }
+                  />
+                </label>
+                <label className="block text-xs text-muted-foreground">Importo
+                  <Input
+                    type="number"
+                    inputMode="decimal"
+                    min="0.5"
+                    step="0.5"
+                    value={advanceAmount}
+                    onChange={(event) => setAdvanceAmount(event.target.value)}
+                    placeholder="€"
+                    aria-label="Importo acconto"
+                    className="mt-1"
+                    required
+                  />
+                </label>
+                <label className="block text-xs text-muted-foreground">Nota (facoltativa)
+                  <Input
+                    value={advanceNote}
+                    onChange={(event) => setAdvanceNote(event.target.value)}
+                    placeholder="Es. acconto per il mese"
+                    aria-label="Nota acconto"
+                    className="mt-1"
+                  />
+                </label>
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <Button type="button" variant="outline" onClick={() => setShowAdvanceForm(false)}>Indietro</Button>
+                  <Button type="submit">Salva acconto</Button>
+                </div>
+              </form>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {paymentCancellation && (() => {
+        const isTransaction = paymentCancellation.type === 'transaction'
+        const jobId = isTransaction ? paymentCancellation.payment.jobId : paymentCancellation.entry.jobId
+        const amount = isTransaction ? paymentCancellation.payment.amount : amountFor(paymentCancellation.entry)
+        const date = isTransaction ? paymentCancellation.payment.paidAt : paymentCancellation.entry.paidAt?.slice(0, 10) ?? paymentCancellation.entry.date
+        const job = getJob(jobId)
+        return (
+          <div className="fixed inset-0 z-[80] flex items-end justify-center bg-black/55 p-3 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="payment-cancel-title">
+            <Card className="sheet-enter w-full max-w-md">
+              <CardContent className="space-y-4 p-5">
+                <div className="flex items-start gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-destructive/10 text-destructive">
+                    <WalletCards className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h3 id="payment-cancel-title" className="font-bold">Annullare questo incasso?</h3>
+                    <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                      Annullando {formatCurrency(amount)}, questa somma tornerà tra gli importi da ricevere. Le ore registrate non verranno eliminate.
+                    </p>
+                  </div>
+                </div>
+                <div className="rounded-2xl border border-border bg-background/60 p-3">
+                  <p className="text-sm font-bold">{job?.name ?? 'Lavoro'}{job?.client ? ` · ${job.client}` : ''}</p>
+                  <p className="mt-1 text-xs text-muted-foreground">Incasso del {formatDateItalian(date)}</p>
+                  <p className="mt-2 text-right text-base font-black text-destructive">{formatCurrency(amount)}</p>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button type="button" variant="outline" onClick={() => setPaymentCancellation(null)}>Indietro</Button>
+                  <Button type="button" className="bg-destructive text-destructive-foreground hover:bg-destructive/90" onClick={() => void confirmPaymentCancellation()}>
+                    Annulla incasso
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+        )
+      })()}
     </div>
   )
 }
