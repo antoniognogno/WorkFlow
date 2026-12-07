@@ -201,6 +201,34 @@ describe('main user workflows', () => {
     }
   })
 
+  it('adds the same calendar shift to multiple selected days', async () => {
+    const user = userEvent.setup()
+    const onAddEntries = vi.fn().mockResolvedValue(true)
+    const storageKey = 'workflow-calendar-month-v1'
+    const oldMonth = localStorage.getItem(storageKey)
+    localStorage.removeItem(storageKey)
+    const today = toIsoDate(new Date())
+    const tomorrow = new Date()
+    tomorrow.setDate(tomorrow.getDate() + 1)
+    const tomorrowDate = toIsoDate(tomorrow)
+    const tomorrowLabel = `${tomorrow.getDate()} ${tomorrow.toLocaleDateString('it-IT', { month: 'long' })}, 0 registrazioni`
+
+    try {
+      render(<CalendarView entries={[]} jobs={[job]} onMoveEntry={async () => true} onAddEntries={onAddEntries} onBack={() => {}} />)
+      await user.click(screen.getByRole('button', { name: 'Aggiungi' }))
+      await user.click(screen.getByRole('button', { name: 'Stessi orari su più giorni' }))
+      await user.click(screen.getByRole('button', { name: tomorrowLabel }))
+      await user.click(screen.getByRole('button', { name: 'Aggiungi a 2 giorni' }))
+
+      expect(onAddEntries).toHaveBeenCalledTimes(1)
+      expect(onAddEntries).toHaveBeenCalledWith(job.id, [today, tomorrowDate], '16:00', '18:00', 0)
+      expect(screen.getByRole('status')).toHaveTextContent('2 registrazioni aggiunte')
+    } finally {
+      if (oldMonth === null) localStorage.removeItem(storageKey)
+      else localStorage.setItem(storageKey, oldMonth)
+    }
+  })
+
   it('lets the user choose a month, return to today, and remembers the last month', async () => {
     const user = userEvent.setup()
     const storageKey = 'workflow-calendar-month-v1'

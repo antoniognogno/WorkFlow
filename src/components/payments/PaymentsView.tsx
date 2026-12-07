@@ -291,7 +291,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, payme
                     {entry.paidAt ? `Ricevuto il ${formatDateLongItalian(entry.paidAt.slice(0, 10))}` : `Registrato il ${formatDateLongItalian(entry.date)}`}
                   </p>
                 </div>
-                <p className="shrink-0 text-sm font-black text-success">{formatCurrency(amountFor(entry))}</p>
+                <p className="shrink-0 text-sm font-black text-foreground">{formatCurrency(amountFor(entry))}</p>
               </div>
               {(entry.paymentMethod || entry.paymentNote) && (
                 <p className="mt-1 text-[11px] text-muted-foreground">
@@ -706,7 +706,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, payme
                       {payment.paymentNote && <p className="mt-1 text-xs text-muted-foreground">{payment.paymentNote}</p>}
                     </div>
                     <div className="text-right">
-                      <p className={`text-sm font-bold ${payment.status === 'completed' ? 'text-success' : 'text-muted-foreground line-through'}`}>{formatCurrency(payment.amount)}</p>
+                      <p className={`text-sm font-bold ${payment.status === 'completed' ? 'text-foreground' : 'text-muted-foreground line-through'}`}>{formatCurrency(payment.amount)}</p>
                       <p className="text-[10px] text-muted-foreground">{payment.status === 'completed' ? 'Registrato' : 'Annullato'}</p>
                     </div>
                   </div>
@@ -717,7 +717,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, payme
                     <button
                       type="button"
                       onClick={() => setPaymentCancellation({ type: 'transaction', payment })}
-                      className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-destructive/10 px-3 py-1.5 text-xs font-semibold text-destructive transition-colors hover:bg-destructive hover:text-destructive-foreground"
+                      className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-destructive px-3 py-1.5 text-xs font-semibold text-destructive-foreground transition-colors hover:bg-destructive/90"
                     >
                       <WalletCards className="h-3.5 w-3.5" /> Annulla incasso
                     </button>
@@ -908,7 +908,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, payme
                 <div className="rounded-2xl border border-border bg-background/60 p-3">
                   <p className="text-sm font-bold">{job?.name ?? 'Lavoro'}{job?.client ? ` · ${job.client}` : ''}</p>
                   <p className="mt-1 text-xs text-muted-foreground">Incasso del {formatDateItalian(date)}</p>
-                  <p className="mt-2 text-right text-base font-black text-destructive">{formatCurrency(amount)}</p>
+                  <p className="mt-2 text-right text-base font-black text-foreground">{formatCurrency(amount)}</p>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <Button type="button" variant="outline" onClick={() => setPaymentCancellation(null)}>Indietro</Button>

@@ -1,11 +1,17 @@
 /** Covers shared time, date and currency formatting helpers. */
 import { describe, expect, it } from 'vitest'
-import { calculateMinutes, formatCurrency, formatDateLongItalian, formatDuration, getPeriodRange, toIsoDate } from '@/lib/utils'
+import { adjustEndTimeAfterStart, calculateMinutes, formatCurrency, formatDateLongItalian, formatDuration, getPeriodRange, toIsoDate } from '@/lib/utils'
 
 describe('time and money helpers', () => {
   it('calculates regular and overnight durations', () => {
     expect(calculateMinutes('09:00', '11:30')).toBe(150)
     expect(calculateMinutes('23:30', '01:00')).toBe(90)
+  })
+
+  it('moves the end one hour after a later start and wraps at midnight', () => {
+    expect(adjustEndTimeAfterStart('21:30', '18:00')).toBe('22:30')
+    expect(adjustEndTimeAfterStart('23:30', '21:00')).toBe('00:30')
+    expect(adjustEndTimeAfterStart('09:00', '11:00')).toBe('11:00')
   })
 
   it('formats durations and euro amounts for the Italian locale', () => {

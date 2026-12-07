@@ -8,8 +8,10 @@
   --color-muted: var(--muted);
   --color-border: var(--border);
   --color-success: var(--success);
+  --color-destructive: var(--destructive);
   --color-foreground: var(--foreground);
   --color-primary-foreground: var(--primary-foreground);
+  --color-destructive-foreground: var(--destructive-foreground);
   --color-muted-foreground: var(--muted);
 }
 
@@ -20,6 +22,8 @@
   --muted: #91a2ae;
   --border: #263845;
   --success: #79b8ad;
+  --destructive: #ef6a70;
+  --destructive-foreground: #1a090a;
   --foreground: #e2e8f0;
   --primary-foreground: #06131d;
   --surface-raised: #111f2c;

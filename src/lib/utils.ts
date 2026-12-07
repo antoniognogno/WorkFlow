@@ -47,6 +47,25 @@ export const calculateMinutes = (start: string, end: string): number => {
   return diff
 }
 
+export const adjustEndTimeAfterStart = (start: string, end: string): string => {
+  const [startHour, startMinute] = start.split(':').map(Number)
+  const [endHour, endMinute] = end.split(':').map(Number)
+  const startTotal = startHour * 60 + startMinute
+  const endTotal = endHour * 60 + endMinute
+  if (
+    !Number.isInteger(startTotal) ||
+    !Number.isInteger(endTotal) ||
+    startTotal < 0 ||
+    startTotal >= 1440 ||
+    endTotal < 0 ||
+    endTotal >= 1440 ||
+    startTotal <= endTotal
+  ) return end
+
+  const adjustedEnd = (startTotal + 60) % 1440
+  return `${String(Math.floor(adjustedEnd / 60)).padStart(2, '0')}:${String(adjustedEnd % 60).padStart(2, '0')}`
+}
+
 export const DAY_NAMES = ['domenica', 'lunedì', 'martedì', 'mercoledì', 'giovedì', 'venerdì', 'sabato']
 
 export const toIsoDate = (d: Date): string => {

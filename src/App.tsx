@@ -806,8 +806,33 @@ export default function App() {
     await loadData()
   }
 
-  const addEntry = async (jobId: string, date: string, start: string, end: string, breakMinutes: number, overtimeMinutes: number, note: string = '') => {
-    const warnings = getEntryWarnings({ jobId, date, start, end }, entries)
+  const addEntries = async (
+    jobId: string,
+    dates: string[],
+    start: string,
+    end: string,
+    breakMinutes: number,
+    overtimeMinutes: number = 0,
+    note: string = '',
+  ) => {
+    const uniqueDates = [...new Set(dates)].sort()
+    if (uniqueDates.length === 0) return true
+
+    const validationEntries = entries.map(({ id, jobId: currentJobId, date, start: currentStart, end: currentEnd, deletedAt }) => ({
+      id,
+      jobId: currentJobId,
+      date,
+      start: currentStart,
+      end: currentEnd,
+      deletedAt,
+    }))
+    const warningSet = new Set<string>()
+    uniqueDates.forEach((date, index) => {
+      const draft = { jobId, date, start, end }
+      getEntryWarnings(draft, validationEntries).forEach((warning) => warningSet.add(warning))
+      validationEntries.push({ id: `batch-${index}`, ...draft, deletedAt: null })
+    })
+    const warnings = [...warningSet]
     if (warnings.length > 0) {
       const allowed = await new Promise<boolean>((resolve) => {
         entryWarningResolver.current?.(false)
@@ -817,52 +842,110 @@ export default function App() {
       if (!allowed) return false
     }
     const job = jobs.find((item) => item.id === jobId)
-    const rate = job ? rateForDate(job.rateHistory, job.rate, date) : 0
-    const overtimeRate = job
-      ? overtimeRateForDate(job.rateHistory, job, date)
-      : 0
+    const now = new Date().toISOString()
+    const newEntries = uniqueDates.map((date) => {
+      const rate = job ? rateForDate(job.rateHistory, job.rate, date) : 0
+      const overtimeRate = job ? overtimeRateForDate(job.rateHistory, job, date) : 0
+      return {
+        id: crypto.randomUUID(),
+        date,
+        minutes: Math.max(0, minutesBetween(start, end) - breakMinutes - overtimeMinutes),
+        rate,
+        overtimeRate,
+      }
+    })
     if (!navigator.onLine) {
-      const id = crypto.randomUUID()
-      const minutes = Math.max(0, minutesBetween(start, end) - breakMinutes - overtimeMinutes)
-      await db.entries.put({
-        id, jobId, date, startTime: start, endTime: end, minutes, rate,
-        paid: false, amountPaid: 0, paidAt: null, paymentMethod: null, paymentNote: null,
-        breakMinutes, overtimeMinutes, overtimeRate, deletedAt: null, synced: false,
+      await db.entries.bulkPut(newEntries.map((item) => ({
+        id: item.id,
+        jobId,
+        date: item.date,
+        startTime: start,
+        endTime: end,
+        minutes: item.minutes,
+        rate: item.rate,
+        paid: false,
+        amountPaid: 0,
+        paidAt: null,
+        paymentMethod: null,
+        paymentNote: null,
+        breakMinutes,
+        overtimeMinutes,
+        overtimeRate: item.overtimeRate,
+        deletedAt: null,
+        synced: false,
         note: note.trim(),
-        updatedAt: new Date().toISOString(),
-      })
-      await queueMutation('addEntry', {
-        id, user_id: session.user.id, job_id: jobId, date, start_time: start, end_time: end,
-        minutes, rate, break_minutes: breakMinutes, overtime_minutes: overtimeMinutes,
-        overtime_rate: overtimeRate, paid: false,
-        note: note.trim(),
-      })
+        updatedAt: now,
+      })))
+      for (const item of newEntries) {
+        await queueMutation('addEntry', {
+          id: item.id,
+          user_id: session.user.id,
+          job_id: jobId,
+          date: item.date,
+          start_time: start,
+          end_time: end,
+          minutes: item.minutes,
+          rate: item.rate,
+          break_minutes: breakMinutes,
+          overtime_minutes: overtimeMinutes,
+          overtime_rate: item.overtimeRate,
+          paid: false,
+          note: note.trim(),
+        })
+      }
       await loadData()
       await refreshPendingCount()
-      toast.success('Registrazione salvata offline')
+      toast.success(uniqueDates.length === 1 ? 'Registrazione salvata offline' : `${uniqueDates.length} registrazioni salvate offline`)
       return true
     }
-    let { error } = await supabase.from('entries').insert({
-      user_id: session.user.id, job_id: jobId, date, start_time: start, end_time: end,
-      minutes: Math.max(0, minutesBetween(start, end) - breakMinutes - overtimeMinutes), rate,
-      break_minutes: breakMinutes, overtime_minutes: overtimeMinutes, overtime_rate: overtimeRate, paid: false,
+    const rows = newEntries.map((item) => ({
+      id: item.id,
+      user_id: session.user.id,
+      job_id: jobId,
+      date: item.date,
+      start_time: start,
+      end_time: end,
+      minutes: item.minutes,
+      rate: item.rate,
+      break_minutes: breakMinutes,
+      overtime_minutes: overtimeMinutes,
+      overtime_rate: item.overtimeRate,
+      paid: false,
       note: note.trim(),
-    })
+    }))
+    let { error } = await supabase.from('entries').insert(rows)
     if (error?.message.includes('break_minutes') || error?.message.includes('note')) {
-      const fallback = await supabase.from('entries').insert({
-        user_id: session.user.id, job_id: jobId, date, start_time: start, end_time: end,
-        minutes: Math.max(0, minutesBetween(start, end) - breakMinutes - overtimeMinutes), rate: job?.rate ?? 0, paid: false,
-      })
+      const fallback = await supabase.from('entries').insert(newEntries.map((item) => ({
+        id: item.id,
+        user_id: session.user.id,
+        job_id: jobId,
+        date: item.date,
+        start_time: start,
+        end_time: end,
+        minutes: item.minutes,
+        rate: job?.rate ?? 0,
+        paid: false,
+      })))
       error = fallback.error
     }
     if (error) {
       toast.error(error.message)
       return false
     }
-    toast.success('Ore registrate')
+    toast.success(uniqueDates.length === 1 ? 'Ore registrate' : `${uniqueDates.length} turni registrati`)
     await loadData()
     return true
   }
+
+  const addEntry = (
+    jobId: string,
+    date: string,
+    start: string,
+    end: string,
+    breakMinutes: number,
+    overtimeMinutes: number,
+    note: string = '',
+  ) => addEntries(jobId, [date], start, end, breakMinutes, overtimeMinutes, note)
 
   const updateEntry = async (id: string, jobId: string, date: string, start: string, end: string, breakMinutes: number, overtimeMinutes: number, note: string = '') => {
     const warnings = getEntryWarnings({ id, jobId, date, start, end }, entries)
@@ -1212,6 +1295,7 @@ export default function App() {
                 recurringShifts={recurringShifts}
                 goals={goals}
                 onAddEntry={addEntry}
+                onAddEntries={addEntries}
                 onUpdateEntry={updateEntry}
                 onDeleteEntry={deleteEntry}
                 onRestoreEntry={restoreEntry}

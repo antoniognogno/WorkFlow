@@ -4,7 +4,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { DateTimePicker } from '@/components/ui/date-time-picker'
-import { calculateMinutes, formatCurrency, formatDateItalian, formatDuration, toIsoDate } from '@/lib/utils'
+import { adjustEndTimeAfterStart, calculateMinutes, formatCurrency, formatDateItalian, formatDuration, toIsoDate } from '@/lib/utils'
 import { Archive, BriefcaseBusiness, CalendarCheck, CalendarDays, Check, ChevronDown, Clock3, Pencil, Plus, RotateCcw, Trash2, X } from 'lucide-react'
 import { Select } from '@/components/ui/select'
 import type { WorkGoals } from '@/lib/goals'
@@ -58,6 +58,7 @@ interface RegisterViewProps {
   recurringShifts: RecurringShift[]
   goals?: WorkGoals
   onAddEntry: (jobId: string, date: string, start: string, end: string, breakMinutes: number, overtimeMinutes: number, note: string) => Promise<void | boolean>
+  onAddEntries?: (jobId: string, dates: string[], start: string, end: string, breakMinutes: number) => Promise<boolean>
   onUpdateEntry: (id: string, jobId: string, date: string, start: string, end: string, breakMinutes: number, overtimeMinutes: number, note: string) => Promise<void | boolean>
   onDeleteEntry: (id: string) => Promise<void>
   onRestoreEntry: (id: string) => Promise<void>
@@ -77,17 +78,6 @@ const normalizeTimeInput = (value: string) => {
   const minutes = digits.slice(2)
   if (Number(hours) > 23 || Number(minutes) > 59) return null
   return `${hours}:${minutes}`
-}
-
-const adjustEndTimeAfterStart = (start: string, end: string) => {
-  const [startHour, startMinute] = start.split(':').map(Number)
-  const [endHour, endMinute] = end.split(':').map(Number)
-  const startTotal = startHour * 60 + startMinute
-  const endTotal = endHour * 60 + endMinute
-  if (!Number.isFinite(startTotal) || !Number.isFinite(endTotal) || startTotal <= endTotal) return end
-
-  const adjustedEnd = (startTotal + 60) % 1440
-  return `${String(Math.floor(adjustedEnd / 60)).padStart(2, '0')}:${String(adjustedEnd % 60).padStart(2, '0')}`
 }
 
 const formatShiftTimeRange = (start: string, end: string) =>
@@ -112,7 +102,7 @@ const formatTrashAge = (deletedAt?: string | null) => {
  * widgets. Persistence and synchronization are delegated through props.
  */
 export const RegisterView: React.FC<RegisterViewProps> = ({
-  jobs, entries, trashEntries, recurringShifts, goals, onAddEntry, onUpdateEntry, onDeleteEntry, onRestoreEntry, onPermanentlyDeleteEntry, onCreateJob, onAddRecurringShift, onRemoveRecurringShift, onOpenClientPayments,
+  jobs, entries, trashEntries, recurringShifts, goals, onAddEntry, onAddEntries, onUpdateEntry, onDeleteEntry, onRestoreEntry, onPermanentlyDeleteEntry, onCreateJob, onAddRecurringShift, onRemoveRecurringShift, onOpenClientPayments,
 }) => {
   const today = toIsoDate(new Date())
   const requestedDate = localStorage.getItem('workflow-selected-entry-date')
@@ -232,6 +222,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
         entries={entries.filter((entry) => !entry.deletedAt)}
         jobs={jobs}
         onBack={() => setShowCalendar(false)}
+        onAddEntries={onAddEntries}
         onMoveEntry={(entry, date) => onUpdateEntry(
           entry.id,
           entry.jobId,
