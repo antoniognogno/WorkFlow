@@ -80,6 +80,31 @@ describe('main user workflows', () => {
     expect(onAddEntry).toHaveBeenCalledWith('job-1', entry.date, '09:00', '11:30', 15, 0, '')
   })
 
+  it('shows and confirms a recurring shift in the quick agenda widget', async () => {
+    const user = userEvent.setup()
+    const onAddEntry = vi.fn().mockResolvedValue(undefined)
+    const today = new Date()
+    localStorage.setItem('workflow-recurring-shifts', JSON.stringify([{
+      id: 'shift-1',
+      jobId: job.id,
+      weekday: today.getDay(),
+      start: '09:00',
+      end: '12:00',
+      breakMinutes: 15,
+    }]))
+
+    try {
+      render(<RegisterView jobs={[job]} entries={[]} trashEntries={[]} onAddEntry={onAddEntry} onUpdateEntry={noopAsync} onDeleteEntry={noopAsync} onRestoreEntry={noopAsync} onPermanentlyDeleteEntry={noopAsync} onCreateJob={noopAsync} />)
+
+      expect(screen.getByText('Agenda di oggi')).toBeVisible()
+      await user.click(screen.getAllByRole('button', { name: 'Conferma' })[0])
+
+      expect(onAddEntry).toHaveBeenCalledWith('job-1', entry.date, '09:00', '12:00', 15, 0, '')
+    } finally {
+      localStorage.removeItem('workflow-recurring-shifts')
+    }
+  })
+
   it('shows the client when selecting between jobs with the same name', async () => {
     const user = userEvent.setup()
     const secondJob = { ...job, id: 'job-2', client: 'ASD Pieris' }

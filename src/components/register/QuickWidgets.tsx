@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Select } from '@/components/ui/select'
 import { calculateMinutes, DAY_NAMES, formatCurrency, formatDateItalian, formatDuration } from '@/lib/utils'
 import type { WorkGoals } from '@/lib/goals'
-import { CheckCircle2, Play, Plus, Share2, SlidersHorizontal, Square, Target, Timer, WalletCards, Zap } from 'lucide-react'
+import { CalendarCheck, CalendarDays, Check, CheckCircle2, Clock3, Play, Plus, Share2, SlidersHorizontal, Square, Target, Timer, TrendingDown, TrendingUp, WalletCards, Zap } from 'lucide-react'
 import { toast } from 'sonner'
 
 interface WidgetJob {
@@ -37,6 +37,10 @@ interface WidgetConfig {
   timer: boolean
   quickLog: boolean
   unpaidClients: boolean
+  weekStrip: boolean
+  agendaNext: boolean
+  overduePayments: boolean
+  monthComparison: boolean
   goals: boolean
 }
 
@@ -45,10 +49,22 @@ interface ActiveShift {
   startedAt: string
 }
 
+interface RecurringShift {
+  id: string
+  jobId: string
+  weekday: number
+  start: string
+  end: string
+  breakMinutes: number
+}
+
 interface QuickWidgetsProps {
   jobs: WidgetJob[]
   entries: WidgetEntry[]
+  recurringShifts: RecurringShift[]
   goals?: WorkGoals
+  selectedDate?: string
+  onSelectDate?: (date: string) => void
   onAddEntry: (jobId: string, date: string, start: string, end: string, breakMinutes: number, overtimeMinutes: number, note: string) => Promise<void>
   onOpenClientPayments?: (client: string) => void
 }
@@ -57,6 +73,10 @@ const DEFAULT_WIDGET_CONFIG: WidgetConfig = {
   timer: true,
   quickLog: true,
   unpaidClients: true,
+  weekStrip: true,
+  agendaNext: true,
+  overduePayments: true,
+  monthComparison: false,
   goals: false,
 }
 
@@ -92,7 +112,10 @@ const toTimeHm = (date: Date) =>
 export const QuickWidgets: React.FC<QuickWidgetsProps> = ({
   jobs,
   entries,
+  recurringShifts,
   goals,
+  selectedDate,
+  onSelectDate,
   onAddEntry,
   onOpenClientPayments,
 }) => {
@@ -264,6 +287,80 @@ export const QuickWidgets: React.FC<QuickWidgetsProps> = ({
     return { weekHours, monthEarnings }
   }, [entries, goals])
 
+  const weekDays = useMemo(() => {
+    const now = new Date()
+    now.setHours(12, 0, 0, 0)
+    const monday = new Date(now)
+    monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7))
+    const labels = ['L', 'M', 'M', 'G', 'V', 'S', 'D']
+    return labels.map((label, index) => {
+      const d = new Date(monday)
+      d.setDate(monday.getDate() + index)
+      const iso = d.toISOString().slice(0, 10)
+      const dayEntries = entries.filter((entry) => entry.date === iso)
+      const minutes = dayEntries.reduce((sum, entry) => sum + entry.minutes + entry.overtimeMinutes, 0)
+      return { label, dayNumber: d.getDate(), iso, minutes, hasEntries: dayEntries.length > 0 }
+    })
+  }, [entries])
+
+  const nextAgendaShifts = useMemo(() => {
+    const todayDate = new Date()
+    const todayIso = todayDate.toISOString().slice(0, 10)
+    const todayWeekday = todayDate.getDay()
+    return recurringShifts
+      .filter((shift) => shift.weekday === todayWeekday)
+      .map((shift) => ({
+        ...shift,
+        date: todayIso,
+        logged: entries.some(
+          (entry) => entry.jobId === shift.jobId && entry.date === todayIso && entry.start === shift.start && entry.end === shift.end,
+        ),
+      }))
+  }, [entries, recurringShifts])
+
+  const overdueGroups = useMemo(() => {
+    const cutoff = new Date()
+    cutoff.setDate(cutoff.getDate() - 30)
+    const cutoffIso = cutoff.toISOString().slice(0, 10)
+    const groups = new Map<string, { client: string; entries: WidgetEntry[]; minutes: number; pay: number; oldestDate: string }>()
+    entries.forEach((entry) => {
+      if (entry.paid || entry.date > cutoffIso) return
+      const amount = (entry.minutes / 60) * entry.rate + (entry.overtimeMinutes / 60) * (entry.overtimeRate || entry.rate)
+      if (amount <= 0) return
+      const job = jobs.find((item) => item.id === entry.jobId)
+      const client = job?.client || job?.name || 'Nessun cliente'
+      const current = groups.get(client) ?? { client, entries: [], minutes: 0, pay: 0, oldestDate: entry.date }
+      current.entries.push(entry)
+      current.minutes += entry.minutes + entry.overtimeMinutes
+      current.pay += amount
+      if (entry.date < current.oldestDate) current.oldestDate = entry.date
+      groups.set(client, current)
+    })
+    return Array.from(groups.values()).sort((a, b) => a.oldestDate.localeCompare(b.oldestDate))
+  }, [entries, jobs])
+
+  const monthStats = useMemo(() => {
+    const now = new Date()
+    const currentKey = now.toISOString().slice(0, 7)
+    const prevDate = new Date(now.getFullYear(), now.getMonth() - 1, 1, 12)
+    const prevKey = prevDate.toISOString().slice(0, 7)
+    const sumFor = (prefix: string) =>
+      entries
+        .filter((entry) => entry.date.startsWith(prefix))
+        .reduce(
+          (acc, entry) => {
+            acc.minutes += entry.minutes + entry.overtimeMinutes
+            acc.pay += (entry.minutes / 60) * entry.rate + (entry.overtimeMinutes / 60) * (entry.overtimeRate || entry.rate)
+            return acc
+          },
+          { minutes: 0, pay: 0 },
+        )
+    const current = sumFor(currentKey)
+    const previous = sumFor(prevKey)
+    const variation = previous.pay > 0 ? ((current.pay - previous.pay) / previous.pay) * 100 : current.pay > 0 ? 100 : 0
+    return { current, previous, variation }
+  }, [entries])
+
   if (jobs.length === 0) return null
 
   const activeJob = activeShift ? jobs.find((item) => item.id === activeShift.jobId) : null
@@ -290,6 +387,10 @@ export const QuickWidgets: React.FC<QuickWidgetsProps> = ({
               ['timer', 'Turno Live (cronometro)'],
               ['quickLog', 'Log 1-Tap (preset e recenti)'],
               ['unpaidClients', 'Da incassare per cliente'],
+              ['weekStrip', 'Settimana a colpo d’occhio'],
+              ['agendaNext', 'Turni agenda di oggi'],
+              ['overduePayments', 'Avviso pagamenti > 30 giorni'],
+              ['monthComparison', 'Confronto mese scorso'],
               ['goals', 'Progresso obiettivi'],
             ] as const).map(([key, label]) => (
               <label key={key} className="flex cursor-pointer items-center justify-between gap-3 py-2 text-xs font-medium text-foreground">
@@ -439,6 +540,117 @@ export const QuickWidgets: React.FC<QuickWidgetsProps> = ({
                 </div>
               </div>
             </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {config.weekStrip && (
+        <Card>
+          <CardContent className="p-3.5">
+            <div className="mb-2 flex items-center justify-between text-[11px] font-semibold text-muted-foreground">
+              <span className="flex items-center gap-1.5"><CalendarDays className="h-3.5 w-3.5 text-primary" /> Questa settimana</span>
+              <span>{formatDuration(weekDays.reduce((sum, d) => sum + d.minutes, 0))}</span>
+            </div>
+            <div className="grid grid-cols-7 gap-1 text-center">
+              {weekDays.map((day) => {
+                const isSelected = selectedDate === day.iso
+                const isToday = day.iso === new Date().toISOString().slice(0, 10)
+                return (
+                  <button
+                    key={day.iso}
+                    type="button"
+                    onClick={() => onSelectDate?.(day.iso)}
+                    className={`flex flex-col items-center rounded-xl py-1.5 text-[11px] transition-all active:scale-95 ${
+                      isSelected
+                        ? 'bg-primary text-primary-foreground shadow-sm'
+                        : isToday
+                          ? 'border border-primary/60 bg-primary/10 text-primary'
+                          : day.hasEntries
+                            ? 'bg-surface-raised/80 text-foreground'
+                            : 'text-muted-foreground hover:bg-surface-raised/50'
+                    }`}
+                  >
+                    <span className="text-[9px] font-bold opacity-80">{day.label}</span>
+                    <span className="font-bold">{day.dayNumber}</span>
+                    <span className={`mt-0.5 h-1 w-1 rounded-full ${day.hasEntries ? (isSelected ? 'bg-primary-foreground' : 'bg-primary') : 'bg-transparent'}`} />
+                  </button>
+                )
+              })}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {config.agendaNext && nextAgendaShifts.length > 0 && (
+        <Card>
+          <CardContent className="p-3.5">
+            <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold text-muted-foreground">
+              <CalendarCheck className="h-3.5 w-3.5 text-primary" /> Agenda di oggi
+            </div>
+            <div className="divide-y divide-border/60">
+              {nextAgendaShifts.map((shift) => {
+                const job = jobs.find((item) => item.id === shift.jobId)
+                return (
+                  <div key={shift.id} className="flex items-center justify-between gap-2 py-1.5 first:pt-0 last:pb-0">
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-bold">{job?.name ?? 'Lavoro'}</p>
+                      <p className="text-[11px] text-muted-foreground">{shift.start}–{shift.end}</p>
+                    </div>
+                    {shift.logged ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-success/12 px-2.5 py-1 text-[11px] font-semibold text-success">
+                        <Check className="h-3 w-3" /> Registrato
+                      </span>
+                    ) : (
+                      <Button size="sm" className="h-7 rounded-full px-3 text-[11px]" onClick={() => void onAddEntry(shift.jobId, shift.date, shift.start, shift.end, shift.breakMinutes, 0, '')}>
+                        Conferma
+                      </Button>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {config.overduePayments && overdueGroups.length > 0 && (
+        <Card className="border-amber-500/40 bg-amber-500/5">
+          <CardContent className="p-3.5">
+            <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold text-amber-500">
+              <Clock3 className="h-3.5 w-3.5" /> In attesa da oltre 30 giorni
+            </div>
+            <div className="divide-y divide-border/60">
+              {overdueGroups.slice(0, 2).map((group) => (
+                <div key={group.client} className="flex items-center justify-between gap-2 py-1.5 first:pt-0 last:pb-0">
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-bold">{group.client}</p>
+                    <p className="text-[11px] text-muted-foreground">
+                      Dal {formatDateItalian(group.oldestDate)} · <span className="font-semibold text-amber-500">{formatCurrency(group.pay)}</span>
+                    </p>
+                  </div>
+                  <Button size="sm" className="h-7 shrink-0 rounded-full bg-[#25D366] px-2.5 text-[11px] text-white hover:bg-[#20ba5a]" onClick={() => sendClientWhatsApp(group)}>
+                    <Share2 className="mr-1 h-3 w-3" /> Sollecita
+                  </Button>
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {config.monthComparison && (
+        <Card>
+          <CardContent className="flex items-center justify-between gap-3 p-3.5">
+            <div>
+              <p className="text-[11px] font-semibold text-muted-foreground">Confronto mese scorso</p>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                Prima: {formatDuration(monthStats.previous.minutes)} · {formatCurrency(monthStats.previous.pay)}
+              </p>
+            </div>
+            <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-black ${monthStats.variation >= 0 ? 'bg-success/12 text-success' : 'bg-destructive/12 text-destructive'}`}>
+              {monthStats.variation >= 0 ? <TrendingUp className="h-3.5 w-3.5" /> : <TrendingDown className="h-3.5 w-3.5" />}
+              {monthStats.variation >= 0 ? '+' : ''}{monthStats.variation.toFixed(0)}%
+            </span>
           </CardContent>
         </Card>
       )}

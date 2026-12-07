@@ -261,7 +261,13 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
       <QuickWidgets
         jobs={jobs}
         entries={entries}
+        recurringShifts={recurringShifts}
         goals={goals}
+        selectedDate={activeDate}
+        onSelectDate={(isoDate) => {
+          updateForm('date', isoDate)
+          setDateInput(formatDateInput(isoDate))
+        }}
         onAddEntry={onAddEntry}
         onOpenClientPayments={onOpenClientPayments}
       />
