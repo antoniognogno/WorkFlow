@@ -27,6 +27,9 @@ export const formatDuration = (minutes: number): string => {
   return `${hours} h ${remainingMinutes} min`
 }
 
+export const formatShiftTimeRange = (start: string, end: string): string =>
+  `${start}–${end}${end < start ? ' (+1 giorno)' : ''}`
+
 export const formatDateItalian = (date: string): string => {
   const parsed = new Date(`${date}T12:00:00`)
   if (Number.isNaN(parsed.getTime())) return date

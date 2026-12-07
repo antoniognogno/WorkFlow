@@ -6,7 +6,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { DateTimePicker } from '@/components/ui/date-time-picker'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
-import { adjustEndTimeAfterStart, calculateMinutes, formatCurrency, formatDuration, toIsoDate } from '@/lib/utils'
+import { adjustEndTimeAfterStart, calculateMinutes, formatCurrency, formatDuration, formatShiftTimeRange, toIsoDate } from '@/lib/utils'
 
 interface CalendarEntry {
   id: string
@@ -25,6 +25,7 @@ interface CalendarJob {
   name: string
   client: string
   color?: string
+  presets: Array<{ id: string; start: string; end: string }>
 }
 
 interface CalendarViewProps {
@@ -109,6 +110,7 @@ export function CalendarView({ entries, jobs, onMoveEntry, onAddEntries, onBack 
   const visibleSelectedEntries = focusedJobId
     ? selectedEntries.filter((entry) => entry.jobId === focusedJobId)
     : selectedEntries
+  const quickJob = jobs.find((job) => job.id === quickJobId)
   const quickMinutes = calculateMinutes(quickStart, quickEnd)
 
   const openQuickEntry = () => {
@@ -497,6 +499,23 @@ export function CalendarView({ entries, jobs, onMoveEntry, onAddEntries, onBack 
                     Durata: {formatDuration(Math.max(0, quickMinutes - (Number(quickBreak) || 0)))}
                   </p>
                 </div>
+                {quickJob?.presets.length ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {quickJob.presets.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => {
+                          setQuickStart(preset.start)
+                          setQuickEnd(preset.end)
+                        }}
+                        className="rounded-full border border-border/80 bg-surface-raised/70 px-3 py-1.5 text-xs font-semibold text-foreground transition-transform active:scale-95 hover:border-primary/50"
+                      >
+                        {formatShiftTimeRange(preset.start, preset.end)}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
                 {quickEntryFeedback && (
                   <p role="status" className={`rounded-xl px-3 py-2 text-xs font-semibold ${quickEntryFeedback.startsWith('Nessuna') || quickEntryFeedback.includes(' di ') ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400' : 'bg-success/10 text-success'}`}>
                     {quickEntryFeedback}

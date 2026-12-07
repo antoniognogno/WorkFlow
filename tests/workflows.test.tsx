@@ -204,6 +204,10 @@ describe('main user workflows', () => {
   it('adds the same calendar shift to multiple selected days', async () => {
     const user = userEvent.setup()
     const onAddEntries = vi.fn().mockResolvedValue(true)
+    const jobWithPreset = {
+      ...job,
+      presets: [{ id: 'preset-overnight', start: '21:00', end: '02:00' }],
+    }
     const storageKey = 'workflow-calendar-month-v1'
     const oldMonth = localStorage.getItem(storageKey)
     localStorage.removeItem(storageKey)
@@ -214,9 +218,13 @@ describe('main user workflows', () => {
     const tomorrowLabel = `${tomorrow.getDate()} ${tomorrow.toLocaleDateString('it-IT', { month: 'long' })}, 0 registrazioni`
 
     try {
-      render(<CalendarView entries={[]} jobs={[job]} onMoveEntry={async () => true} onAddEntries={onAddEntries} onBack={() => {}} />)
+      render(<CalendarView entries={[]} jobs={[jobWithPreset]} onMoveEntry={async () => true} onAddEntries={onAddEntries} onBack={() => {}} />)
       await user.click(screen.getByRole('button', { name: 'Aggiungi' }))
       expect(screen.getByRole('dialog', { name: 'Aggiungi una registrazione' })).toBeVisible()
+      await user.click(screen.getByRole('button', { name: '21:00–02:00 (+1 giorno)' }))
+      expect(screen.getByRole('button', { name: 'Inizio registrazione rapida' })).toHaveTextContent('21:00')
+      expect(screen.getByRole('button', { name: 'Fine registrazione rapida' })).toHaveTextContent('02:00')
+      expect(screen.getByText('Turno notturno: termina il giorno successivo.')).toBeVisible()
       await user.click(screen.getByRole('button', { name: 'Stessi orari su più giorni' }))
       expect(screen.queryByRole('dialog', { name: 'Aggiungi una registrazione' })).not.toBeInTheDocument()
       expect(screen.getByRole('region', { name: 'Selezione giorni' })).toBeVisible()
@@ -226,7 +234,7 @@ describe('main user workflows', () => {
       await user.click(screen.getByRole('button', { name: 'Aggiungi a 2 giorni' }))
 
       expect(onAddEntries).toHaveBeenCalledTimes(1)
-      expect(onAddEntries).toHaveBeenCalledWith(job.id, [today, tomorrowDate], '16:00', '18:00', 0)
+      expect(onAddEntries).toHaveBeenCalledWith(job.id, [today, tomorrowDate], '21:00', '02:00', 0)
       expect(screen.getByRole('status')).toHaveTextContent('2 registrazioni aggiunte')
     } finally {
       if (oldMonth === null) localStorage.removeItem(storageKey)

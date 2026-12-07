@@ -4,7 +4,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { DateTimePicker } from '@/components/ui/date-time-picker'
-import { adjustEndTimeAfterStart, calculateMinutes, formatCurrency, formatDateItalian, formatDuration, toIsoDate } from '@/lib/utils'
+import { adjustEndTimeAfterStart, calculateMinutes, formatCurrency, formatDateItalian, formatDuration, formatShiftTimeRange, toIsoDate } from '@/lib/utils'
 import { Archive, BriefcaseBusiness, CalendarCheck, CalendarDays, Check, ChevronDown, Clock3, Pencil, Plus, RotateCcw, Trash2, X } from 'lucide-react'
 import { Select } from '@/components/ui/select'
 import type { WorkGoals } from '@/lib/goals'
@@ -79,9 +79,6 @@ const normalizeTimeInput = (value: string) => {
   if (Number(hours) > 23 || Number(minutes) > 59) return null
   return `${hours}:${minutes}`
 }
-
-const formatShiftTimeRange = (start: string, end: string) =>
-  `${start}–${end}${end < start ? ' (+1 giorno)' : ''}`
 
 const formatTrashAge = (deletedAt?: string | null) => {
   if (!deletedAt) return 'Nel cestino'
