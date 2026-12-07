@@ -1,9 +1,14 @@
+/** Registers PWA update events and presents install, offline-ready and refresh actions. */
 import { useEffect, useState } from 'react'
 import { registerSW } from 'virtual:pwa-register'
 import { CheckCircle2, RefreshCw, Sparkles } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 
+/**
+ * PWA maintenance view that checks for service-worker updates, applies a
+ * ready update with a reload, and summarizes recent app changes.
+ */
 export function PwaUpdatesView() {
   const [needRefresh, setNeedRefresh] = useState(false)
   const [updating, setUpdating] = useState(false)

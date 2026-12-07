@@ -1,14 +1,16 @@
+/** Builds period-based work and earnings reports with client filters and CSV export. */
 import React, { useEffect, useMemo, useState } from 'react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { formatCurrency, formatDateItalian, formatDuration, getPeriodRange, DAY_NAMES } from '@/lib/utils'
+import { formatCurrency, formatDateItalian, formatDuration, getPeriodRange, DAY_NAMES, toIsoDate } from '@/lib/utils'
 import { ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, Share2, Copy, Download, TrendingUp, TrendingDown, CalendarCheck, Clock3, Award, Plus, CheckCircle2, FileText } from 'lucide-react'
 import { toast } from 'sonner'
 import { Select } from '@/components/ui/select'
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { getDefaultJobColor } from '@/lib/job-colors'
 import { loadGoals } from '@/lib/goals'
+import { buildReportCsv } from '@/lib/report-export'
 
 interface Job {
   id: string
@@ -29,10 +31,23 @@ interface Entry {
   overtimeMinutes: number
   overtimeRate: number
   paid: boolean
+  amountPaid?: number
   paidAt: string | null
   paymentMethod: string | null
   note?: string
 }
+
+const getEntryAmount = (entry: Entry) =>
+  (entry.minutes / 60) * entry.rate + (entry.overtimeMinutes / 60) * (entry.overtimeRate || entry.rate)
+
+const getEntryPaidAmount = (entry: Entry) =>
+  Math.min(
+    getEntryAmount(entry),
+    Math.max(0, entry.amountPaid && entry.amountPaid > 0 ? entry.amountPaid : entry.paid ? getEntryAmount(entry) : 0),
+  )
+
+const getEntryOutstandingAmount = (entry: Entry) =>
+  Math.max(0, Math.round((getEntryAmount(entry) - getEntryPaidAmount(entry)) * 100) / 100)
 
 interface ReportViewProps {
   jobs: Job[]
@@ -71,12 +86,17 @@ const JobChartTooltip = ({ active, payload }: JobChartTooltipProps) => {
   )
 }
 
+/**
+ * Reporting page for date-range and job filters, charts, client/job summaries,
+ * calendar drill-down, message previews, CSV export and printable/PDF reports.
+ * It calculates summaries from the supplied entries without persisting them.
+ */
 export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForDate, onPayClient }) => {
   const [reportView, setReportView] = useState<'dashboard' | 'detail'>(() =>
     localStorage.getItem('workflow-report-view') === 'dashboard' ? 'dashboard' : 'detail',
   )
   const [goals] = useState(() => loadGoals())
-  const [selectedCalendarDate, setSelectedCalendarDate] = useState(() => new Date().toISOString().slice(0, 10))
+  const [selectedCalendarDate, setSelectedCalendarDate] = useState(() => toIsoDate(new Date()))
   const [dashboardMonthOffset, setDashboardMonthOffset] = useState(0)
   const [period, setPeriod] = useState<Period>('last30')
   const [offset, setOffset] = useState(0)
@@ -164,7 +184,7 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
     const end = new Date()
     const start = new Date(end)
     start.setDate(end.getDate() - (days - 1))
-    return [start.toISOString().slice(0, 10), end.toISOString().slice(0, 10)]
+    return [toIsoDate(start), toIsoDate(end)]
   }
   const [startDate, endDate] = period === 'last7'
     ? getRollingRange(7)
@@ -175,15 +195,12 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
   const getJob = (id: string): Job =>
     jobs.find((j) => j.id === id) || { id: '', name: '?', client: '', rate: 0, color: getDefaultJobColor(0) }
 
-  const getEntryAmount = (entry: Entry) =>
-    (entry.minutes / 60) * entry.rate + (entry.overtimeMinutes / 60) * (entry.overtimeRate || entry.rate)
-
   // Filtro temporale ed entità
   const filteredEntries = entries
     .filter((e) => {
       const matchDate = e.date >= startDate && e.date <= endDate
       if (!matchDate) return false
-      if (onlyUnpaid && (e.paid || getEntryAmount(e) <= 0)) return false
+      if (onlyUnpaid && getEntryOutstandingAmount(e) <= 0) return false
       if (filter === 'all') return true
       if (filter.startsWith('j:')) return e.jobId === filter.slice(2)
       if (filter.startsWith('c:')) return getJob(e.jobId).client === filter.slice(2)
@@ -192,14 +209,14 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
     .sort((a, b) => a.date.localeCompare(b.date) || a.start.localeCompare(b.start))
 
   const totalMinutes = filteredEntries.reduce((acc, cur) => acc + cur.minutes + cur.overtimeMinutes, 0)
-  const totalPay = filteredEntries.reduce((acc, cur) => acc + (cur.minutes / 60) * cur.rate + (cur.overtimeMinutes / 60) * (cur.overtimeRate || cur.rate), 0)
+  const totalPay = filteredEntries.reduce((acc, cur) => acc + (onlyUnpaid ? getEntryOutstandingAmount(cur) : getEntryAmount(cur)), 0)
   // Ripartizione per lavoro/cliente
   const breakdown: Record<string, number> = {}
   const breakdownColors: Record<string, string> = {}
   filteredEntries.forEach((e) => {
     const j = getJob(e.jobId)
     const key = groupSameName ? j.name : `${j.name}${j.client ? ` · ${j.client}` : ''}`
-    breakdown[key] = (breakdown[key] || 0) + (e.minutes / 60) * e.rate + (e.overtimeMinutes / 60) * (e.overtimeRate || e.rate)
+    breakdown[key] = (breakdown[key] || 0) + (onlyUnpaid ? getEntryOutstandingAmount(e) : getEntryAmount(e))
     breakdownColors[key] = j.color || getDefaultJobColor(jobs.indexOf(j))
   })
 
@@ -209,7 +226,7 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
       const current = grouped.get(entry.date) ?? { hours: 0, earnings: 0 }
       const minutes = entry.minutes + entry.overtimeMinutes
       current.hours += minutes / 60
-      current.earnings += (entry.minutes / 60) * entry.rate + (entry.overtimeMinutes / 60) * (entry.overtimeRate || entry.rate)
+      current.earnings += onlyUnpaid ? getEntryOutstandingAmount(entry) : getEntryAmount(entry)
       grouped.set(entry.date, current)
     })
     return Array.from(grouped.entries())
@@ -219,7 +236,7 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
         hours: Number(values.hours.toFixed(2)),
         earnings: Number(values.earnings.toFixed(2)),
       }))
-  }, [filteredEntries])
+  }, [filteredEntries, onlyUnpaid])
 
   const breakdownData = Object.entries(breakdown)
     .map(([name, value]) => ({
@@ -238,38 +255,40 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
     previousEnd.setDate(previousEnd.getDate() - 1)
     const previousStart = new Date(previousEnd)
     previousStart.setDate(previousStart.getDate() - dayCount + 1)
-    const previousFrom = previousStart.toISOString().slice(0, 10)
-    const previousTo = previousEnd.toISOString().slice(0, 10)
-    const previousEntries = entries.filter((entry) => entry.date >= previousFrom && entry.date <= previousTo)
+    const previousFrom = toIsoDate(previousStart)
+    const previousTo = toIsoDate(previousEnd)
+    const previousEntries = entries.filter((entry) =>
+      entry.date >= previousFrom
+      && entry.date <= previousTo
+      && (!onlyUnpaid || getEntryOutstandingAmount(entry) > 0),
+    )
     const previousPay = previousEntries.reduce((sum, entry) =>
-      sum + (entry.minutes / 60) * entry.rate + (entry.overtimeMinutes / 60) * (entry.overtimeRate || entry.rate),
+      sum + (onlyUnpaid ? getEntryOutstandingAmount(entry) : getEntryAmount(entry)),
     0)
     const variation = previousPay > 0 ? ((totalPay - previousPay) / previousPay) * 100 : totalPay > 0 ? 100 : 0
     return { previousPay, variation }
-  }, [entries, endDate, startDate, totalPay])
+  }, [entries, endDate, onlyUnpaid, startDate, totalPay])
 
   const dashboard = useMemo(() => {
     const now = new Date()
     now.setMonth(now.getMonth() + dashboardMonthOffset)
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1, 12)
     const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0, 12)
-    const monthFrom = monthStart.toISOString().slice(0, 10)
-    const monthTo = monthEnd.toISOString().slice(0, 10)
+    const monthFrom = toIsoDate(monthStart)
+    const monthTo = toIsoDate(monthEnd)
     const monthEntries = entries.filter((entry) => entry.date >= monthFrom && entry.date <= monthTo)
     const monthMinutes = monthEntries.reduce((sum, entry) => sum + entry.minutes + entry.overtimeMinutes, 0)
     const monthPay = monthEntries.reduce((sum, entry) =>
       sum + (entry.minutes / 60) * entry.rate + (entry.overtimeMinutes / 60) * (entry.overtimeRate || entry.rate),
     0)
-    const paidPay = monthEntries.filter((entry) => entry.paid).reduce((sum, entry) =>
-      sum + (entry.minutes / 60) * entry.rate + (entry.overtimeMinutes / 60) * (entry.overtimeRate || entry.rate),
-    0)
+    const paidPay = monthEntries.reduce((sum, entry) => sum + getEntryPaidAmount(entry), 0)
     const workdays = new Set(monthEntries.map((entry) => entry.date)).size
 
     const previousStart = new Date(now.getFullYear(), now.getMonth() - 1, 1, 12)
     const previousEnd = new Date(now.getFullYear(), now.getMonth(), 0, 12)
     const previousEntries = entries.filter((entry) =>
-      entry.date >= previousStart.toISOString().slice(0, 10) &&
-      entry.date <= previousEnd.toISOString().slice(0, 10),
+      entry.date >= toIsoDate(previousStart) &&
+      entry.date <= toIsoDate(previousEnd),
     )
     const previousPay = previousEntries.reduce((sum, entry) =>
       sum + (entry.minutes / 60) * entry.rate + (entry.overtimeMinutes / 60) * (entry.overtimeRate || entry.rate),
@@ -331,8 +350,8 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
           const start = new Date(now.getFullYear(), now.getMonth() - offset, 1, 12)
           const end = new Date(now.getFullYear(), now.getMonth() - offset + 1, 0, 12)
           const historyEntries = entries.filter((entry) =>
-            entry.date >= start.toISOString().slice(0, 10) &&
-            entry.date <= end.toISOString().slice(0, 10),
+            entry.date >= toIsoDate(start) &&
+            entry.date <= toIsoDate(end),
           )
           previousMonthTotals.push(historyEntries.reduce((sum, entry) =>
             sum + (entry.minutes / 60) * entry.rate + (entry.overtimeMinutes / 60) * (entry.overtimeRate || entry.rate),
@@ -363,8 +382,8 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
         const sunday = new Date(monday)
         sunday.setDate(sunday.getDate() + 6)
         const weeklyEntries = entries.filter((entry) =>
-          entry.date >= monday.toISOString().slice(0, 10) &&
-          entry.date <= sunday.toISOString().slice(0, 10),
+          entry.date >= toIsoDate(monday) &&
+          entry.date <= toIsoDate(sunday),
         )
         const weeklyMinutes = weeklyEntries.reduce((sum, entry) => sum + entry.minutes + entry.overtimeMinutes, 0)
         const remainingDays = Math.max(1, 7 - ((now.getDay() + 6) % 7))
@@ -478,17 +497,15 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
       const current = groups.get(clientName) ?? { client: clientName, entries: [], minutes: 0, pay: 0 }
       current.entries.push(entry)
       current.minutes += entry.minutes + entry.overtimeMinutes
-      current.pay += getEntryAmount(entry)
+      current.pay += onlyUnpaid ? getEntryOutstandingAmount(entry) : getEntryAmount(entry)
       groups.set(clientName, current)
     })
     return Array.from(groups.values()).sort((first, second) => second.pay - first.pay)
-  }, [filteredEntries, jobs])
+  }, [filteredEntries, jobs, onlyUnpaid])
 
   const handleExportCsv = () => {
-    const header = ['Data', 'Inizio', 'Fine', 'Lavoro', 'Cliente', 'Ore', 'Straordinari', 'Compenso', 'Note']
     const rows = filteredEntries.map((entry) => {
       const job = getJob(entry.jobId)
-      const amount = (entry.minutes / 60) * entry.rate + (entry.overtimeMinutes / 60) * (entry.overtimeRate || entry.rate)
       return [
         entry.date,
         entry.start,
@@ -497,14 +514,22 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
         job.client,
         (entry.minutes / 60).toFixed(2),
         (entry.overtimeMinutes / 60).toFixed(2),
-        amount.toFixed(2),
+        getEntryAmount(entry).toFixed(2),
+        getEntryPaidAmount(entry).toFixed(2),
+        getEntryOutstandingAmount(entry).toFixed(2),
         entry.note ?? '',
       ]
     })
-    const csv = [header, ...rows]
-      .map((row) => row.map((value) => `"${String(value).replaceAll('"', '""')}"`).join(';'))
-      .join('\n')
-    const blob = new Blob([`\ufeff${csv}`], { type: 'text/csv;charset=utf-8' })
+    const clientSummary = clientGroups.map((group) => [
+      group.client,
+      String(group.entries.length),
+      (group.minutes / 60).toFixed(2),
+      group.pay.toFixed(2),
+      group.entries.reduce((sum, entry) => sum + getEntryPaidAmount(entry), 0).toFixed(2),
+      group.entries.reduce((sum, entry) => sum + getEntryOutstandingAmount(entry), 0).toFixed(2),
+    ])
+    const csv = buildReportCsv(rows, clientSummary, startDate, endDate)
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
@@ -554,8 +579,9 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
         .replaceAll('"', '&quot;')
 
     const docTitle = customPdfTitle.trim() || getDefaultPdfTitle()
-    const paidTotal = filteredEntries.filter((entry) => entry.paid).reduce((sum, entry) => sum + getEntryAmount(entry), 0)
-    const unpaidTotal = Math.max(0, totalPay - paidTotal)
+    const paidTotal = filteredEntries.reduce((sum, entry) => sum + getEntryPaidAmount(entry), 0)
+    const unpaidTotal = filteredEntries.reduce((sum, entry) => sum + getEntryOutstandingAmount(entry), 0)
+    const pdfGrossTotal = filteredEntries.reduce((sum, entry) => sum + getEntryAmount(entry), 0)
     const totalRegularMinutes = filteredEntries.reduce((sum, entry) => sum + entry.minutes, 0)
     const totalOvertimeMinutes = filteredEntries.reduce((sum, entry) => sum + entry.overtimeMinutes, 0)
 
@@ -583,16 +609,19 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
     const rowsHtml = filteredEntries
       .map((entry) => {
         const job = getJob(entry.jobId)
-        const amount = getEntryAmount(entry)
+        const amount = onlyUnpaid ? getEntryOutstandingAmount(entry) : getEntryAmount(entry)
+        const received = getEntryPaidAmount(entry)
         const d = new Date(`${entry.date}T12:00:00`)
         const dateLabel = pdfOptions.showWeekday
           ? `${DAY_NAMES[d.getDay()].slice(0, 3)} ${formatDateItalian(entry.date)}`
           : formatDateItalian(entry.date)
         const paymentBadge = amount <= 0
           ? '<span class="badge badge-muted">Non retribuito</span>'
-          : entry.paid
+          : received >= getEntryAmount(entry)
             ? `<span class="badge badge-paid">Pagato${entry.paidAt ? ` il ${escapeHtml(formatDateItalian(entry.paidAt.slice(0, 10)))}` : ''}${entry.paymentMethod ? ` · ${escapeHtml(entry.paymentMethod)}` : ''}</span>`
-            : '<span class="badge badge-pending">Da pagare</span>'
+            : received > 0
+              ? `<span class="badge badge-pending">Parziale · ricevuti ${escapeHtml(formatCurrency(received))} · residuo ${escapeHtml(formatCurrency(getEntryOutstandingAmount(entry)))}</span>`
+              : '<span class="badge badge-pending">Da pagare</span>'
 
         const durationCells = pdfOptions.showOvertime
           ? `<td class="nowrap">${escapeHtml(formatDuration(entry.minutes))}</td><td class="nowrap">${entry.overtimeMinutes ? escapeHtml(formatDuration(entry.overtimeMinutes)) : '—'}</td>`
@@ -695,7 +724,7 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
     ${pdfOptions.showAmount ? `
     <div class="summary-box">
       <div class="summary-label">Totale</div>
-      <div class="summary-value accent">${escapeHtml(formatCurrency(totalPay))}</div>
+      <div class="summary-value accent">${escapeHtml(formatCurrency(pdfGrossTotal))}</div>
     </div>` : ''}
   </div>` : ''}
   ${pdfOptions.showSignatures ? `
@@ -704,7 +733,7 @@ export const ReportView: React.FC<ReportViewProps> = ({ jobs, entries, onAddForD
     <div class="sig-line">Firma datore di lavoro / cliente</div>
   </div>` : ''}
   ${pdfOptions.footerNote.trim() ? `<div class="footer-note">${escapeHtml(pdfOptions.footerNote.trim())}</div>` : ''}
-  ${pdfOptions.showGeneratedDate ? `<div class="gen-date">Documento generato il ${escapeHtml(formatDateItalian(new Date().toISOString().slice(0, 10)))}</div>` : ''}
+  ${pdfOptions.showGeneratedDate ? `<div class="gen-date">Documento generato il ${escapeHtml(formatDateItalian(toIsoDate(new Date())))}</div>` : ''}
 </body>
 </html>`)
     win.document.close()

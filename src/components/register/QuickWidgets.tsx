@@ -1,8 +1,9 @@
+/** Shows quick-entry widgets for starting a shift and viewing the current week. */
 import React, { useEffect, useMemo, useState } from 'react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Select } from '@/components/ui/select'
-import { calculateMinutes, DAY_NAMES, formatCurrency, formatDateItalian, formatDuration } from '@/lib/utils'
+import { calculateMinutes, DAY_NAMES, formatCurrency, formatDateItalian, formatDuration, toIsoDate } from '@/lib/utils'
 import type { WorkGoals } from '@/lib/goals'
 import { CalendarCheck, CalendarDays, Check, CheckCircle2, Clock3, Play, Plus, Share2, SlidersHorizontal, Square, Target, Timer, TrendingDown, TrendingUp, WalletCards, Zap } from 'lucide-react'
 import { toast } from 'sonner'
@@ -27,6 +28,7 @@ interface WidgetEntry {
   minutes: number
   rate: number
   paid: boolean
+  amountPaid?: number
   breakMinutes: number
   overtimeMinutes: number
   overtimeRate: number
@@ -65,7 +67,7 @@ interface QuickWidgetsProps {
   goals?: WorkGoals
   selectedDate?: string
   onSelectDate?: (date: string) => void
-  onAddEntry: (jobId: string, date: string, start: string, end: string, breakMinutes: number, overtimeMinutes: number, note: string) => Promise<void>
+  onAddEntry: (jobId: string, date: string, start: string, end: string, breakMinutes: number, overtimeMinutes: number, note: string) => Promise<void | boolean>
   onOpenClientPayments?: (client: string) => void
 }
 
@@ -137,6 +139,11 @@ const formatElapsed = (seconds: number) => {
 const toTimeHm = (date: Date) =>
   `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
 
+/**
+ * Optional register dashboard widgets for one-tap logging, weekly activity,
+ * recurring-shift agenda, timer, goals and payment summaries. Visibility
+ * preferences are persisted locally; work data arrives through props.
+ */
 export const QuickWidgets: React.FC<QuickWidgetsProps> = ({
   jobs,
   entries,
@@ -192,10 +199,11 @@ export const QuickWidgets: React.FC<QuickWidgetsProps> = ({
       const plusOne = new Date(started.getTime() + 60000)
       endHm = toTimeHm(plusOne)
     }
-    const todayIso = new Date().toISOString().slice(0, 10)
+    const todayIso = toIsoDate(new Date())
     setSavingShift(true)
     try {
-      await onAddEntry(activeShift.jobId, todayIso, startHm, endHm, 0, 0, '')
+      const saved = await onAddEntry(activeShift.jobId, todayIso, startHm, endHm, 0, 0, '')
+      if (saved === false) return
       setActiveShift(null)
       localStorage.removeItem('workflow-active-shift')
       toast.success('Turno registrato!')
@@ -249,7 +257,8 @@ export const QuickWidgets: React.FC<QuickWidgetsProps> = ({
     const groups = new Map<string, { client: string; entries: WidgetEntry[]; minutes: number; pay: number }>()
     entries.forEach((entry) => {
       if (entry.paid) return
-      const amount = (entry.minutes / 60) * entry.rate + (entry.overtimeMinutes / 60) * (entry.overtimeRate || entry.rate)
+      const gross = (entry.minutes / 60) * entry.rate + (entry.overtimeMinutes / 60) * (entry.overtimeRate || entry.rate)
+      const amount = Math.max(0, Math.round((gross - (entry.amountPaid ?? 0)) * 100) / 100)
       if (amount <= 0) return
       const job = jobs.find((item) => item.id === entry.jobId)
       const client = job?.client || job?.name || 'Nessun cliente'
@@ -269,7 +278,8 @@ export const QuickWidgets: React.FC<QuickWidgetsProps> = ({
     const lines = sorted.map((e) => {
       const d = new Date(`${e.date}T12:00:00`)
       const j = jobs.find((item) => item.id === e.jobId)
-      const euro = formatCurrency((e.minutes / 60) * e.rate + (e.overtimeMinutes / 60) * (e.overtimeRate || e.rate))
+      const gross = (e.minutes / 60) * e.rate + (e.overtimeMinutes / 60) * (e.overtimeRate || e.rate)
+      const euro = formatCurrency(Math.max(0, Math.round((gross - (e.amountPaid ?? 0)) * 100) / 100))
       const overtime = e.overtimeMinutes ? ` + ${formatDuration(e.overtimeMinutes)} extra` : ''
       const note = e.note?.trim() ? `\nNota: ${e.note.trim()}` : ''
       const rowText = rowTemplate.replace(/\{(\w+)\}/g, (_, k) => {
@@ -301,13 +311,13 @@ export const QuickWidgets: React.FC<QuickWidgetsProps> = ({
     monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7))
     const sunday = new Date(monday)
     sunday.setDate(sunday.getDate() + 6)
-    const from = monday.toISOString().slice(0, 10)
-    const to = sunday.toISOString().slice(0, 10)
+    const from = toIsoDate(monday)
+    const to = toIsoDate(sunday)
     const weekHours = entries
       .filter((entry) => entry.date >= from && entry.date <= to)
       .reduce((sum, entry) => sum + entry.minutes + entry.overtimeMinutes, 0) / 60
 
-    const monthKey = new Date().toISOString().slice(0, 7)
+    const monthKey = toIsoDate(new Date()).slice(0, 7)
     const monthEarnings = entries
       .filter((entry) => entry.date.startsWith(monthKey))
       .reduce((sum, entry) => sum + (entry.minutes / 60) * entry.rate + (entry.overtimeMinutes / 60) * (entry.overtimeRate || entry.rate), 0)
@@ -324,7 +334,7 @@ export const QuickWidgets: React.FC<QuickWidgetsProps> = ({
     return labels.map((label, index) => {
       const d = new Date(monday)
       d.setDate(monday.getDate() + index)
-      const iso = d.toISOString().slice(0, 10)
+      const iso = toIsoDate(d)
       const dayEntries = entries.filter((entry) => entry.date === iso)
       const minutes = dayEntries.reduce((sum, entry) => sum + entry.minutes + entry.overtimeMinutes, 0)
       return { label, dayNumber: d.getDate(), iso, minutes, hasEntries: dayEntries.length > 0 }
@@ -333,7 +343,7 @@ export const QuickWidgets: React.FC<QuickWidgetsProps> = ({
 
   const nextAgendaShifts = useMemo(() => {
     const todayDate = new Date()
-    const todayIso = todayDate.toISOString().slice(0, 10)
+    const todayIso = toIsoDate(todayDate)
     const todayWeekday = todayDate.getDay()
     return recurringShifts
       .filter((shift) => shift.weekday === todayWeekday)
@@ -349,11 +359,12 @@ export const QuickWidgets: React.FC<QuickWidgetsProps> = ({
   const overdueGroups = useMemo(() => {
     const cutoff = new Date()
     cutoff.setDate(cutoff.getDate() - 30)
-    const cutoffIso = cutoff.toISOString().slice(0, 10)
+    const cutoffIso = toIsoDate(cutoff)
     const groups = new Map<string, { client: string; entries: WidgetEntry[]; minutes: number; pay: number; oldestDate: string }>()
     entries.forEach((entry) => {
       if (entry.paid || entry.date > cutoffIso) return
-      const amount = (entry.minutes / 60) * entry.rate + (entry.overtimeMinutes / 60) * (entry.overtimeRate || entry.rate)
+      const gross = (entry.minutes / 60) * entry.rate + (entry.overtimeMinutes / 60) * (entry.overtimeRate || entry.rate)
+      const amount = Math.max(0, Math.round((gross - (entry.amountPaid ?? 0)) * 100) / 100)
       if (amount <= 0) return
       const job = jobs.find((item) => item.id === entry.jobId)
       const client = job?.client || job?.name || 'Nessun cliente'
@@ -369,9 +380,9 @@ export const QuickWidgets: React.FC<QuickWidgetsProps> = ({
 
   const monthStats = useMemo(() => {
     const now = new Date()
-    const currentKey = now.toISOString().slice(0, 7)
+    const currentKey = toIsoDate(now).slice(0, 7)
     const prevDate = new Date(now.getFullYear(), now.getMonth() - 1, 1, 12)
-    const prevKey = prevDate.toISOString().slice(0, 7)
+    const prevKey = toIsoDate(prevDate).slice(0, 7)
     const sumFor = (prefix: string) =>
       entries
         .filter((entry) => entry.date.startsWith(prefix))
@@ -409,7 +420,7 @@ export const QuickWidgets: React.FC<QuickWidgetsProps> = ({
       </div>
 
       {customizing && (
-        <Card>
+        <Card className="card-appear">
           <CardContent className="divide-y divide-border/60 px-4 py-1">
             {([
               ['timer', 'Turno Live (cronometro)'],
@@ -437,7 +448,7 @@ export const QuickWidgets: React.FC<QuickWidgetsProps> = ({
       )}
 
       {config.timer && (
-        <Card className={activeShift ? 'border-primary/50 bg-primary/5' : undefined}>
+        <Card className={`card-appear ${activeShift ? 'border-primary/50 bg-primary/5' : ''}`}>
           <CardContent className="p-3.5">
             {activeShift ? (
               <div className="flex items-center justify-between gap-2">
@@ -482,7 +493,7 @@ export const QuickWidgets: React.FC<QuickWidgetsProps> = ({
       )}
 
       {config.quickLog && quickLogItems.length > 0 && (
-        <Card>
+        <Card className="card-appear">
           <CardContent className="p-3.5">
             <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold text-muted-foreground">
               <Zap className="h-3.5 w-3.5 text-primary" /> Log rapido oggi (1 tap)
@@ -493,7 +504,7 @@ export const QuickWidgets: React.FC<QuickWidgetsProps> = ({
                   key={item.key}
                   type="button"
                   onClick={() => {
-                    const todayIso = new Date().toISOString().slice(0, 10)
+                    const todayIso = toIsoDate(new Date())
                     void onAddEntry(item.jobId, todayIso, item.start, item.end, item.breakMinutes, 0, '').then(() => {
                       toast.success(`Registrato: ${item.label}`)
                     })
@@ -511,7 +522,7 @@ export const QuickWidgets: React.FC<QuickWidgetsProps> = ({
       )}
 
       {config.unpaidClients && unpaidClientGroups.length > 0 && (
-        <Card>
+        <Card className="card-appear">
           <CardContent className="p-3.5">
             <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold text-muted-foreground">
               <WalletCards className="h-3.5 w-3.5 text-primary" /> Da incassare
@@ -543,7 +554,7 @@ export const QuickWidgets: React.FC<QuickWidgetsProps> = ({
       )}
 
       {config.goals && goals && weeklyGoalStats && (
-        <Card>
+        <Card className="card-appear">
           <CardContent className="space-y-2.5 p-3.5">
             <div className="flex items-center gap-1.5 text-[11px] font-semibold text-muted-foreground">
               <Target className="h-3.5 w-3.5 text-primary" /> Obiettivi
@@ -573,7 +584,7 @@ export const QuickWidgets: React.FC<QuickWidgetsProps> = ({
       )}
 
       {config.weekStrip && (
-        <Card>
+        <Card className="card-appear">
           <CardContent className="p-3.5">
             <div className="mb-2 flex items-center justify-between text-[11px] font-semibold text-muted-foreground">
               <span className="flex items-center gap-1.5"><CalendarDays className="h-3.5 w-3.5 text-primary" /> Questa settimana</span>
@@ -582,7 +593,7 @@ export const QuickWidgets: React.FC<QuickWidgetsProps> = ({
             <div className="grid grid-cols-7 gap-1 text-center">
               {weekDays.map((day) => {
                 const isSelected = selectedDate === day.iso
-                const isToday = day.iso === new Date().toISOString().slice(0, 10)
+                const isToday = day.iso === toIsoDate(new Date())
                 return (
                   <button
                     key={day.iso}
@@ -610,7 +621,7 @@ export const QuickWidgets: React.FC<QuickWidgetsProps> = ({
       )}
 
       {config.agendaNext && nextAgendaShifts.length > 0 && (
-        <Card>
+        <Card className="card-appear">
           <CardContent className="p-3.5">
             <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold text-muted-foreground">
               <CalendarCheck className="h-3.5 w-3.5 text-primary" /> Agenda di oggi
@@ -642,7 +653,7 @@ export const QuickWidgets: React.FC<QuickWidgetsProps> = ({
       )}
 
       {config.overduePayments && overdueGroups.length > 0 && (
-        <Card className="border-amber-500/40 bg-amber-500/5">
+        <Card className="card-appear border-amber-500/40 bg-amber-500/5">
           <CardContent className="p-3.5">
             <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold text-amber-500">
               <Clock3 className="h-3.5 w-3.5" /> In attesa da oltre 30 giorni
@@ -667,7 +678,7 @@ export const QuickWidgets: React.FC<QuickWidgetsProps> = ({
       )}
 
       {config.monthComparison && (
-        <Card>
+        <Card className="card-appear">
           <CardContent className="flex items-center justify-between gap-3 p-3.5">
             <div>
               <p className="text-[11px] font-semibold text-muted-foreground">Confronto mese scorso</p>

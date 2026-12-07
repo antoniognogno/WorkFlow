@@ -1,3 +1,4 @@
+/** Provides the app's custom select control and option rendering. */
 import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronDown } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -14,10 +15,11 @@ interface SelectProps {
   onChange: (value: string) => void
   className?: string
   required?: boolean
+  disabled?: boolean
   'aria-label'?: string
 }
 
-export function Select({ id, value, options, onChange, className, required, 'aria-label': ariaLabel }: SelectProps) {
+export function Select({ id, value, options, onChange, className, required, disabled = false, 'aria-label': ariaLabel }: SelectProps) {
   const [open, setOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement>(null)
   const selected = options.find((option) => option.value === value)
@@ -39,8 +41,9 @@ export function Select({ id, value, options, onChange, className, required, 'ari
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-required={required}
+        disabled={disabled}
         onClick={() => setOpen((current) => !current)}
-        className="select-modern flex w-full items-center justify-between text-left"
+        className={`select-modern flex w-full items-center justify-between text-left ${disabled ? 'cursor-not-allowed opacity-50' : ''}`}
       >
         <span className={selected ? 'truncate' : 'truncate text-muted-foreground'}>{selected?.label ?? 'Seleziona…'}</span>
         <ChevronDown className={cn('ml-2 h-4 w-4 shrink-0 transition-transform', open && 'rotate-180')} />

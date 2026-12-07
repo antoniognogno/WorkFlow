@@ -1,22 +1,16 @@
+/** Records work shifts, calculates pay and manages recurring shift templates. */
 import React, { useMemo, useState } from 'react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { calculateMinutes, formatCurrency, formatDateItalian, formatDuration } from '@/lib/utils'
-import { Archive, BriefcaseBusiness, CalendarCheck, Check, ChevronDown, Clock3, Pencil, Plus, RotateCcw, Trash2, X } from 'lucide-react'
+import { calculateMinutes, formatCurrency, formatDateItalian, formatDuration, toIsoDate } from '@/lib/utils'
+import { Archive, BriefcaseBusiness, CalendarCheck, CalendarDays, Check, ChevronDown, Clock3, Pencil, Plus, RotateCcw, Trash2, X } from 'lucide-react'
 import { Select } from '@/components/ui/select'
-import { toast } from 'sonner'
 import type { WorkGoals } from '@/lib/goals'
 import { QuickWidgets } from '@/components/register/QuickWidgets'
-
-interface RecurringShift {
-  id: string
-  jobId: string
-  weekday: number
-  start: string
-  end: string
-  breakMinutes: number
-}
+import { CalendarView } from '@/components/register/CalendarView'
+import { overtimeRateForDate, rateForDate, type RateVersion } from '@/lib/job-rates'
+import type { RecurringShift } from '@/lib/recurring-shifts'
 
 const WEEKDAY_OPTIONS = [
   { value: '1', label: 'Lunedì' },
@@ -28,15 +22,6 @@ const WEEKDAY_OPTIONS = [
   { value: '0', label: 'Domenica' },
 ]
 
-const loadRecurringShifts = (): RecurringShift[] => {
-  try {
-    const raw = localStorage.getItem('workflow-recurring-shifts')
-    return raw ? (JSON.parse(raw) as RecurringShift[]) : []
-  } catch {
-    return []
-  }
-}
-
 interface Job {
   id: string
   name: string
@@ -44,6 +29,7 @@ interface Job {
   rate: number
   overtimeEnabled: boolean
   overtimeMultiplier: number
+  rateHistory?: RateVersion[]
   color?: string
   presets: Array<{ id: string; start: string; end: string }>
 }
@@ -68,13 +54,16 @@ interface RegisterViewProps {
   jobs: Job[]
   entries: Entry[]
   trashEntries: Entry[]
+  recurringShifts: RecurringShift[]
   goals?: WorkGoals
-  onAddEntry: (jobId: string, date: string, start: string, end: string, breakMinutes: number, overtimeMinutes: number, note: string) => Promise<void>
-  onUpdateEntry: (id: string, jobId: string, date: string, start: string, end: string, breakMinutes: number, overtimeMinutes: number, note: string) => Promise<void>
+  onAddEntry: (jobId: string, date: string, start: string, end: string, breakMinutes: number, overtimeMinutes: number, note: string) => Promise<void | boolean>
+  onUpdateEntry: (id: string, jobId: string, date: string, start: string, end: string, breakMinutes: number, overtimeMinutes: number, note: string) => Promise<void | boolean>
   onDeleteEntry: (id: string) => Promise<void>
   onRestoreEntry: (id: string) => Promise<void>
   onPermanentlyDeleteEntry: (id: string) => Promise<void>
   onCreateJob: (name: string, client: string, rate: number, overtimeEnabled: boolean, overtimeMultiplier: number, color?: string) => Promise<void>
+  onAddRecurringShift: (shift: Omit<RecurringShift, 'id'>) => Promise<void>
+  onRemoveRecurringShift: (id: string) => Promise<void>
   onOpenClientPayments?: (client: string) => void
 }
 
@@ -120,10 +109,15 @@ const formatTrashAge = (deletedAt?: string | null) => {
   return `Nel cestino da ${elapsedDays} ${elapsedDays === 1 ? 'giorno' : 'giorni'}`
 }
 
+/**
+ * Main work register: records and edits hours, calculates duration previews,
+ * lists recent work, manages trash and recurring shifts, and hosts quick
+ * widgets. Persistence and synchronization are delegated through props.
+ */
 export const RegisterView: React.FC<RegisterViewProps> = ({
-  jobs, entries, trashEntries, goals, onAddEntry, onUpdateEntry, onDeleteEntry, onRestoreEntry, onPermanentlyDeleteEntry, onCreateJob, onOpenClientPayments,
+  jobs, entries, trashEntries, recurringShifts, goals, onAddEntry, onUpdateEntry, onDeleteEntry, onRestoreEntry, onPermanentlyDeleteEntry, onCreateJob, onAddRecurringShift, onRemoveRecurringShift, onOpenClientPayments,
 }) => {
-  const today = new Date().toISOString().slice(0, 10)
+  const today = toIsoDate(new Date())
   const requestedDate = localStorage.getItem('workflow-selected-entry-date')
   const initialDate = requestedDate && /^\d{4}-\d{2}-\d{2}$/.test(requestedDate) ? requestedDate : today
   if (requestedDate) localStorage.removeItem('workflow-selected-entry-date')
@@ -140,7 +134,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   const [dateInput, setDateInput] = useState(formatDateInput(initialDate))
   const [trashConfirmation, setTrashConfirmation] = useState<{ type: 'restore' | 'delete'; entry: Entry } | null>(null)
   const [showNotes, setShowNotes] = useState(false)
-  const [recurringShifts, setRecurringShifts] = useState<RecurringShift[]>(loadRecurringShifts)
+  const [showCalendar, setShowCalendar] = useState(false)
   const [manageRecurring, setManageRecurring] = useState(false)
   const [newShiftJobId, setNewShiftJobId] = useState(jobs[0]?.id ?? '')
   const [newShiftWeekday, setNewShiftWeekday] = useState('1')
@@ -151,7 +145,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
   const sortedEntries = useMemo(() => [...entries].sort((a, b) => `${b.date}${b.start}`.localeCompare(`${a.date}${a.start}`)), [entries])
   const visibleEntries = showAll ? sortedEntries : sortedEntries.slice(0, 5)
   const now = new Date()
-  const monthKey = now.toISOString().slice(0, 7)
+  const monthKey = toIsoDate(now).slice(0, 7)
   const monthEntries = entries.filter((entry) => entry.date.startsWith(monthKey))
   const monthWorkdays = new Set(monthEntries.map((entry) => entry.date)).size
   const totalMinutes = (items: Entry[]) => items.reduce((sum, entry) => sum + entry.minutes + entry.overtimeMinutes, 0)
@@ -166,8 +160,10 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     if (!form.jobId || !date || !start || !end || calculateMinutes(start, end) <= 0) return
     const breakMinutes = Math.max(0, Number(form.breakMinutes) || 0)
     const overtimeMinutes = Math.max(0, Number(form.overtimeMinutes) || 0)
-    if (editingId) await onUpdateEntry(editingId, form.jobId, date, start, end, breakMinutes, overtimeMinutes, form.note)
-    else await onAddEntry(form.jobId, date, start, end, breakMinutes, overtimeMinutes, form.note)
+    const saved = editingId
+      ? await onUpdateEntry(editingId, form.jobId, date, start, end, breakMinutes, overtimeMinutes, form.note)
+      : await onAddEntry(form.jobId, date, start, end, breakMinutes, overtimeMinutes, form.note)
+    if (saved === false) return
     setEditingId(null)
     setShowNotes(false)
     setForm({ ...emptyForm, jobId: form.jobId, date: today })
@@ -197,31 +193,21 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     setNewJobOvertime(false)
   }
 
-  const saveRecurringShifts = (next: RecurringShift[]) => {
-    setRecurringShifts(next)
-    localStorage.setItem('workflow-recurring-shifts', JSON.stringify(next))
-  }
-
   const addRecurringShift = (event: React.FormEvent) => {
     event.preventDefault()
     const targetJobId = newShiftJobId || jobs[0]?.id
     if (!targetJobId || calculateMinutes(newShiftStart, newShiftEnd) <= 0) return
-    saveRecurringShifts([
-      ...recurringShifts,
-      {
-        id: crypto.randomUUID(),
-        jobId: targetJobId,
-        weekday: Number(newShiftWeekday),
-        start: newShiftStart,
-        end: newShiftEnd,
-        breakMinutes: Math.max(0, Number(newShiftBreak) || 0),
-      },
-    ])
-    toast.success('Turno ricorrente aggiunto')
+    void onAddRecurringShift({
+      jobId: targetJobId,
+      weekday: Number(newShiftWeekday),
+      start: newShiftStart,
+      end: newShiftEnd,
+      breakMinutes: Math.max(0, Number(newShiftBreak) || 0),
+    })
   }
 
   const removeRecurringShift = (id: string) => {
-    saveRecurringShifts(recurringShifts.filter((shift) => shift.id !== id))
+    void onRemoveRecurringShift(id)
   }
 
   const activeDate = normalizeDateInput(dateInput) ?? form.date
@@ -237,8 +223,37 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
     setTrashConfirmation(null)
   }
 
+  if (showCalendar) {
+    return (
+      <CalendarView
+        entries={entries.filter((entry) => !entry.deletedAt)}
+        jobs={jobs}
+        onBack={() => setShowCalendar(false)}
+        onMoveEntry={(entry, date) => onUpdateEntry(
+          entry.id,
+          entry.jobId,
+          date,
+          entry.start,
+          entry.end,
+          entries.find((item) => item.id === entry.id)?.breakMinutes ?? 0,
+          entry.overtimeMinutes,
+          entries.find((item) => item.id === entry.id)?.note ?? '',
+        )}
+      />
+    )
+  }
+
   return (
     <div className="space-y-3.5 pb-24">
+      <div className="flex items-center justify-between">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Le tue ore</p>
+          <h2 className="text-2xl font-black tracking-tight">Registro</h2>
+        </div>
+        <Button type="button" variant="outline" size="sm" className="rounded-full" onClick={() => setShowCalendar(true)}>
+          <CalendarDays className="mr-1.5 h-4 w-4" /> Calendario
+        </Button>
+      </div>
       <div className="grid grid-cols-2 gap-2.5">
         <Card className="border-[#29445a] bg-[#12283a]">
           <CardContent className="px-3.5 py-3">
@@ -310,7 +325,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
             <label className="text-xs font-medium text-muted-foreground">Pausa / riposo (min)<Input className="mt-1" inputMode="numeric" type="number" min="0" step="5" value={form.breakMinutes} onChange={(event) => updateForm('breakMinutes', event.target.value)} /></label>
             <label className="text-xs font-medium text-muted-foreground">Straordinari (min)<Input className="mt-1" inputMode="numeric" type="number" min="0" step="15" value={form.overtimeMinutes} onChange={(event) => updateForm('overtimeMinutes', event.target.value)} /></label>
           </div>
-          {selectedJob?.overtimeEnabled && <p className="text-xs text-muted-foreground">Straordinari pagati {selectedJob.overtimeMultiplier}× ({formatCurrency(selectedJob.rate * selectedJob.overtimeMultiplier)}/h)</p>}
+          {selectedJob?.overtimeEnabled && <p className="text-xs text-muted-foreground">Straordinari pagati {selectedJob.overtimeMultiplier}× ({formatCurrency(overtimeRateForDate(selectedJob.rateHistory ?? [], selectedJob, activeDate))}/h)</p>}
           {selectedJob?.presets.length ? <div className="flex flex-wrap gap-1.5">{selectedJob.presets.map((preset) => <button key={preset.id} type="button" onClick={() => setForm((current) => ({ ...current, start: preset.start, end: preset.end }))} className="rounded-full border border-border/80 bg-surface-raised/70 px-3 py-1.5 text-xs font-semibold text-foreground transition-transform active:scale-95 hover:border-primary/50">{preset.start} – {preset.end}</button>)}</div> : null}
           {(() => {
             const startNorm = normalizeTimeInput(form.start)
@@ -320,13 +335,14 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
             const overtimeMin = Math.max(0, Number(form.overtimeMinutes) || 0)
             const netMinutes = Math.max(0, rawMinutes - breakMin)
             if (netMinutes <= 0 || !selectedJob) return null
-            const otRate = selectedJob.overtimeEnabled ? selectedJob.rate * selectedJob.overtimeMultiplier : selectedJob.rate
-            const previewPay = (netMinutes / 60) * selectedJob.rate + (overtimeMin / 60) * otRate
+            const effectiveRate = rateForDate(selectedJob.rateHistory ?? [], selectedJob.rate, activeDate)
+            const otRate = overtimeRateForDate(selectedJob.rateHistory ?? [], selectedJob, activeDate)
+            const previewPay = (netMinutes / 60) * effectiveRate + (overtimeMin / 60) * otRate
             return (
               <div className="flex items-center justify-between rounded-[13px] bg-surface-raised/70 px-3.5 py-2 text-xs">
                 <span className="font-medium text-muted-foreground">Anteprima</span>
                 <span className="font-bold text-foreground">
-                  {formatDuration(netMinutes + overtimeMin)} · {selectedJob.rate === 0 ? 'Non retribuito' : <span className="text-success">{formatCurrency(previewPay)}</span>}
+                  {formatDuration(netMinutes + overtimeMin)} · {effectiveRate === 0 ? 'Non retribuito' : <span className="text-success">{formatCurrency(previewPay)}</span>}
                 </span>
               </div>
             )
@@ -420,7 +436,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
             </div>
           )}
           {manageRecurring && (
-            <div className="space-y-3 border-t border-border/60 pt-3">
+            <div className="card-appear space-y-3 border-t border-border/60 pt-3">
               {(() => {
                 const allPresets = jobs.flatMap((job) =>
                   job.presets.map((preset) => ({
@@ -567,11 +583,11 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
               <Clock3 className="mx-auto h-6 w-6 text-muted-foreground" />
               <p className="mt-2 text-sm text-muted-foreground">Nessuna attività registrata</p>
             </div>
-          ) : visibleEntries.map((entry) => {
+          ) : visibleEntries.map((entry, index) => {
             const job = jobs.find((item) => item.id === entry.jobId)
             const amount = (entry.minutes / 60) * entry.rate + (entry.overtimeMinutes / 60) * (entry.overtimeRate || entry.rate)
             return (
-              <div key={entry.id} className="group flex items-center gap-3 rounded-2xl border border-border/80 bg-background/40 p-3 transition-[border-color,background-color,transform] duration-200 active:scale-[0.995]">
+              <div key={entry.id} className="card-appear group flex items-center gap-3 rounded-2xl border border-border/80 bg-background/40 p-3 transition-[border-color,background-color,transform] duration-200 active:scale-[0.995]" style={{ animationDelay: `${Math.min(index, 5) * 35}ms` }}>
                 <div className="h-12 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: job?.color || '#7aa6bd' }} />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-start justify-between gap-2">
@@ -603,7 +619,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
 
       {trashEntries.length > 0 && <Card className="border-rose-900/60"><CardContent className="p-4">
         <button type="button" className="flex w-full items-center justify-between text-sm font-semibold" onClick={() => setShowTrash((value) => !value)}>Cestino ({trashEntries.length})<span className="text-xs text-muted-foreground">{showTrash ? 'Nascondi' : 'Apri'}</span></button>
-        {showTrash && <div className="mt-2 divide-y divide-border">{trashEntries.map((entry) => {
+        {showTrash && <div className="card-appear mt-2 divide-y divide-border">{trashEntries.map((entry) => {
           const job = jobs.find((item) => item.id === entry.jobId)
           return <div key={entry.id} className="flex items-center justify-between py-2 text-xs">
             <span>
@@ -622,7 +638,7 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
 
       {trashConfirmation && (
         <div className="fixed inset-0 z-[80] flex items-end justify-center bg-black/55 p-3 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="trash-confirmation-title">
-          <Card className="w-full max-w-md animate-[view-enter_180ms_ease-out]">
+          <Card className="sheet-enter w-full max-w-md">
             <CardContent className="space-y-4 p-5">
               <div className="flex items-start gap-3">
                 <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${trashConfirmation.type === 'delete' ? 'trash-delete' : 'trash-recover'}`}>

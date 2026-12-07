@@ -1,3 +1,4 @@
+/** Retries queued offline mutations and records attempts, errors and retry timing. */
 import { supabase } from '@/lib/supabase'
 import { db, type MutationQueueItem } from '@/db'
 
@@ -14,21 +15,54 @@ export const queueMutation = async (operation: string, payload: Record<string, u
 }
 
 export const pendingMutationsCount = () => db.mutations.count()
+export const pendingMutations = () => db.mutations.orderBy('createdAt').toArray()
 
-export const syncPendingMutations = async (): Promise<number> => {
-  if (!navigator.onLine) return db.mutations.count()
+export interface SyncResult {
+  synced: number
+  pending: number
+  lastError: string | null
+  nextAttemptAt: string | null
+}
+
+const retryDelayMs = (attempt: number) => Math.min(5000 * (2 ** Math.min(attempt - 1, 6)), 300000)
+
+const errorMessage = (error: unknown) =>
+  error instanceof Error ? error.message : 'Errore imprevisto durante la sincronizzazione'
+
+export const syncPendingMutations = async ({ force = false }: { force?: boolean } = {}): Promise<SyncResult> => {
+  if (!navigator.onLine) {
+    return { synced: 0, pending: await db.mutations.count(), lastError: null, nextAttemptAt: null }
+  }
 
   const items = await db.mutations.orderBy('createdAt').toArray()
   let synced = 0
+  let lastError: string | null = null
+  let nextAttemptAt: string | null = null
 
   for (const item of items) {
+    if (!force && item.nextAttemptAt && Date.parse(item.nextAttemptAt) > Date.now()) {
+      if (!nextAttemptAt || Date.parse(item.nextAttemptAt) < Date.parse(nextAttemptAt)) {
+        nextAttemptAt = item.nextAttemptAt
+      }
+      continue
+    }
+
     const { operation, payload } = item
-    let result: { error: { message: string } | null } | null = null
+    let result: { error: { message: string } | null }
 
     try {
       switch (operation) {
+        case 'createClient':
+          result = await supabase.from('clients').upsert(payload, { onConflict: 'id' })
+          break
+        case 'updateClient':
+          result = await supabase.from('clients').update(payload.values as Record<string, unknown>).eq('id', String(payload.id))
+          break
+        case 'upsertJobRate':
+          result = await supabase.from('job_rate_history').upsert(payload, { onConflict: 'job_id,effective_from' })
+          break
         case 'createJob':
-          result = await supabase.from('jobs').insert(payload)
+          result = await supabase.from('jobs').upsert(payload, { onConflict: 'id' })
           break
         case 'updateJob':
           result = await supabase.from('jobs').update(payload.values as Record<string, unknown>).eq('id', String(payload.id))
@@ -37,18 +71,21 @@ export const syncPendingMutations = async (): Promise<number> => {
           result = await supabase.from('jobs').delete().eq('id', String(payload.id))
           break
         case 'addPreset':
-          result = await supabase.from('presets').insert(payload)
+          result = await supabase.from('presets').upsert(payload, { onConflict: 'id' })
           break
         case 'deletePreset':
           result = await supabase.from('presets').delete().eq('id', String(payload.id))
           break
         case 'addEntry':
-          result = await supabase.from('entries').insert(payload)
+          result = await supabase.from('entries').upsert(payload, { onConflict: 'id' })
           break
         case 'updateEntry':
-          result = payload.applyToJobEntries
-            ? await supabase.from('entries').update(payload.values as Record<string, unknown>).eq('job_id', String(payload.jobId))
-            : await supabase.from('entries').update(payload.values as Record<string, unknown>).eq('id', String(payload.id))
+          if (payload.applyToJobEntries) {
+            const update = supabase.from('entries').update(payload.values as Record<string, unknown>).eq('job_id', String(payload.jobId))
+            result = payload.dateBefore ? await update.lt('date', String(payload.dateBefore)) : await update
+          } else {
+            result = await supabase.from('entries').update(payload.values as Record<string, unknown>).eq('id', String(payload.id))
+          }
           break
         case 'deleteEntry':
           result = await supabase.from('entries').update({ deleted_at: payload.deleted_at }).eq('id', String(payload.id))
@@ -75,15 +112,36 @@ export const syncPendingMutations = async (): Promise<number> => {
             : { error: { message: 'Sessione non disponibile' } }
           break
         }
+        case 'addRecurringShift':
+          result = await supabase.from('recurring_shifts').upsert(payload, { onConflict: 'id' })
+          break
+        case 'deleteRecurringShift':
+          result = await supabase.from('recurring_shifts').delete().eq('id', String(payload.id))
+          break
+        default:
+          throw new Error(`Operazione offline non riconosciuta: ${operation}`)
       }
 
-      if (!result || result.error) break
+      if (result.error) throw new Error(result.error.message)
       await db.mutations.delete(item.id)
       synced += 1
-    } catch {
-      break
+    } catch (error) {
+      const attempts = item.attempts + 1
+      lastError = errorMessage(error)
+      const retryAt = new Date(Date.now() + retryDelayMs(attempts)).toISOString()
+      if (!nextAttemptAt || Date.parse(retryAt) < Date.parse(nextAttemptAt)) nextAttemptAt = retryAt
+      await db.mutations.update(item.id, {
+        attempts,
+        lastError,
+        nextAttemptAt: retryAt,
+      })
     }
   }
 
-  return synced
+  return {
+    synced,
+    pending: await db.mutations.count(),
+    lastError,
+    nextAttemptAt,
+  }
 }

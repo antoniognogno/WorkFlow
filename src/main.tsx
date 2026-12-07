@@ -1,3 +1,4 @@
+/** Mounts the React application and loads the shared global stylesheet. */
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import App from './App.tsx'

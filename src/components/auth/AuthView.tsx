@@ -1,3 +1,4 @@
+/** Renders sign-in and account-creation forms and handles authentication actions. */
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -9,6 +10,11 @@ interface AuthViewProps {
   recovery?: boolean
 }
 
+/**
+ * Authentication screen for sign-in, account creation, password reset and
+ * recovery. Supabase owns credential handling; this view only validates input
+ * presence and presents loading, success and error states.
+ */
 export function AuthView({ recovery = false }: AuthViewProps) {
   const [isSignUp, setIsSignUp] = useState(false)
   const [isReset, setIsReset] = useState(false)

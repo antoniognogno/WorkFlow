@@ -1,11 +1,14 @@
+/** Lists, creates, edits and removes work assignments and their shift presets. */
 import React, { useState } from 'react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { formatCurrency } from '@/lib/utils'
-import { Check, Pencil, Plus, Trash2, X } from 'lucide-react'
+import { formatCurrency, toIsoDate } from '@/lib/utils'
+import { Building2, Check, Pencil, Plus, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { getDefaultJobColor, isValidJobColor, JOB_COLOR_PALETTE } from '@/lib/job-colors'
+import { ClientsView, type ClientDetails } from '@/components/jobs/ClientsView'
+import type { Client } from '@/lib/workflow-repository'
 
 interface Preset {
   id: string
@@ -20,20 +23,29 @@ interface Job {
   rate: number
   overtimeEnabled: boolean
   overtimeMultiplier: number
+  rateHistory?: Array<{ id: string; effectiveFrom: string; rate: number; overtimeEnabled: boolean; overtimeMultiplier: number }>
   color: string
   presets: Preset[]
 }
 
 interface JobsViewProps {
   jobs: Job[]
+  clients: Client[]
   onCreateJob: (name: string, client: string, rate: number, overtimeEnabled: boolean, overtimeMultiplier: number, color: string) => Promise<void>
-  onUpdateJob: (id: string, name: string, client: string, rate: number, overtimeEnabled: boolean, overtimeMultiplier: number, applyToEntries: boolean, color: string) => Promise<void>
+  onUpdateJob: (id: string, name: string, client: string, rate: number, overtimeEnabled: boolean, overtimeMultiplier: number, applyToEntries: boolean, color: string, effectiveFrom: string) => Promise<void>
   onDeleteJob: (id: string) => Promise<void>
   onAddPreset: (jobId: string, start: string, end: string) => Promise<void>
   onDeletePreset: (id: string) => Promise<void>
+  onCreateClient: (client: ClientDetails) => Promise<void>
+  onUpdateClient: (id: string, client: ClientDetails) => Promise<void>
 }
 
-export const JobsView: React.FC<JobsViewProps> = ({ jobs, onCreateJob, onUpdateJob, onDeleteJob, onAddPreset, onDeletePreset }) => {
+/**
+ * Jobs page for creating, editing and deleting work/client definitions,
+ * configuring rates, overtime and colors, and managing reusable time presets.
+ * Data mutations are delegated to the callbacks supplied by the app shell.
+ */
+export const JobsView: React.FC<JobsViewProps> = ({ jobs, clients, onCreateJob, onUpdateJob, onDeleteJob, onAddPreset, onDeletePreset, onCreateClient, onUpdateClient }) => {
   const [name, setName] = useState('')
   const [client, setClient] = useState('')
   const [rate, setRate] = useState('')
@@ -46,8 +58,10 @@ export const JobsView: React.FC<JobsViewProps> = ({ jobs, onCreateJob, onUpdateJ
   const [presetEnds, setPresetEnds] = useState<Record<string, string>>({})
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editValues, setEditValues] = useState<Record<string, { name: string; client: string; rate: string; isUnpaid: boolean; overtimeEnabled: boolean; overtimeMultiplier: string; color: string }>>({})
-  const [applyAll, setApplyAll] = useState<Record<string, boolean>>({})
+  const [rateChangeDecision, setRateChangeDecision] = useState<Record<string, 'future' | 'past' | undefined>>({})
+  const [rateEffectiveFrom, setRateEffectiveFrom] = useState<Record<string, string>>({})
   const [confirmationText, setConfirmationText] = useState<Record<string, string>>({})
+  const [showClients, setShowClients] = useState(false)
 
   const handleCreateJob = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -92,20 +106,61 @@ export const JobsView: React.FC<JobsViewProps> = ({ jobs, onCreateJob, onUpdateJ
   const beginEdit = (job: Job) => {
     setEditingId(job.id)
     setEditValues((current) => ({ ...current, [job.id]: { name: job.name, client: job.client, rate: String(job.rate), isUnpaid: job.rate === 0, overtimeEnabled: job.overtimeEnabled, overtimeMultiplier: String(job.overtimeMultiplier), color: job.color } }))
+    setRateChangeDecision((current) => ({ ...current, [job.id]: undefined }))
+    setRateEffectiveFrom((current) => ({ ...current, [job.id]: toIsoDate(new Date()) }))
+    setConfirmationText((current) => ({ ...current, [job.id]: '' }))
+  }
+
+  const hasRateChange = (job: Job) => {
+    const values = editValues[job.id]
+    return Boolean(values && (
+      Number(values.rate) !== job.rate
+      || values.isUnpaid !== (job.rate === 0)
+      || values.overtimeEnabled !== job.overtimeEnabled
+      || Number(values.overtimeMultiplier) !== job.overtimeMultiplier
+    ))
   }
 
   const saveEdit = async (job: Job) => {
     const values = editValues[job.id]
-    if (!values?.name.trim() || (applyAll[job.id] && confirmationText[job.id] !== 'Conferma')) return
+    if (!values?.name.trim()) return
+    const rateChanged = hasRateChange(job)
+    const decision = rateChangeDecision[job.id]
+    if (rateChanged && !decision) return
+    if (rateChanged && decision === 'past' && confirmationText[job.id] !== 'Conferma') return
     const nextRate = values.isUnpaid ? 0 : Number(values.rate) || 0
     const nextOvertimeEnabled = values.isUnpaid ? false : values.overtimeEnabled
-    await onUpdateJob(job.id, values.name.trim(), values.client.trim(), nextRate, nextOvertimeEnabled, Number(values.overtimeMultiplier) || 1.5, Boolean(applyAll[job.id]), isValidJobColor(values.color) ? values.color : getDefaultJobColor(0))
+    await onUpdateJob(job.id, values.name.trim(), values.client.trim(), nextRate, nextOvertimeEnabled, Number(values.overtimeMultiplier) || 1.5, rateChanged && decision === 'past', isValidJobColor(values.color) ? values.color : getDefaultJobColor(0), rateEffectiveFrom[job.id] || toIsoDate(new Date()))
     setEditingId(null)
     setConfirmationText((current) => ({ ...current, [job.id]: '' }))
+    setRateChangeDecision((current) => ({ ...current, [job.id]: undefined }))
+  }
+
+  if (showClients) {
+    return (
+      <ClientsView
+        clients={clients}
+        onCreateClient={onCreateClient}
+        onUpdateClient={onUpdateClient}
+        onBack={() => setShowClients(false)}
+      />
+    )
   }
 
   return (
     <div className="space-y-4 pb-24">
+      <div className="flex items-center justify-between">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Organizzazione</p>
+          <h2 className="text-2xl font-black tracking-tight">Lavori</h2>
+        </div>
+        <Button type="button" variant="outline" size="sm" className="rounded-full" onClick={() => setShowClients(true)}>
+          <Building2 className="mr-1.5 h-4 w-4" /> Clienti
+        </Button>
+      </div>
+      <datalist id="known-clients">
+        {clients.map((client) => <option key={client.id} value={client.name} />)}
+      </datalist>
       {/* Lista Lavori */}
       {jobs.map((j) => (
         <Card key={j.id}>
@@ -113,7 +168,7 @@ export const JobsView: React.FC<JobsViewProps> = ({ jobs, onCreateJob, onUpdateJ
             {editingId === j.id ? <div className="space-y-3">
               <label className="block text-xs font-semibold text-muted-foreground">Nome del lavoro<Input className="mt-1" value={editValues[j.id]?.name ?? j.name} onChange={(event) => setEditValues((current) => ({ ...current, [j.id]: { ...current[j.id], name: event.target.value } }))} aria-label="Nome del lavoro" /></label>
               <p className="-mt-2 text-[11px] text-muted-foreground">Il nome identifica l’attività nei registri, nei report e nei pagamenti.</p>
-              <label className="block text-xs font-semibold text-muted-foreground">Cliente<Input className="mt-1" value={editValues[j.id]?.client ?? j.client} onChange={(event) => setEditValues((current) => ({ ...current, [j.id]: { ...current[j.id], client: event.target.value } }))} placeholder="Nome del cliente" aria-label="Cliente" /></label>
+              <label className="block text-xs font-semibold text-muted-foreground">Cliente<Input className="mt-1" list="known-clients" value={editValues[j.id]?.client ?? j.client} onChange={(event) => setEditValues((current) => ({ ...current, [j.id]: { ...current[j.id], client: event.target.value } }))} placeholder="Nome del cliente" aria-label="Cliente" /></label>
               <p className="-mt-2 text-[11px] text-muted-foreground">Il cliente viene mostrato insieme al lavoro per distinguere i committenti.</p>
               <label className="flex items-center gap-2 rounded-lg border border-border p-2 text-xs text-muted-foreground">
                 <input
@@ -121,6 +176,8 @@ export const JobsView: React.FC<JobsViewProps> = ({ jobs, onCreateJob, onUpdateJ
                   checked={Boolean(editValues[j.id]?.isUnpaid)}
                   onChange={(event) => {
                     const checked = event.target.checked
+                    setRateChangeDecision((current) => ({ ...current, [j.id]: undefined }))
+                    setConfirmationText((current) => ({ ...current, [j.id]: '' }))
                     setEditValues((current) => ({
                       ...current,
                       [j.id]: {
@@ -139,11 +196,11 @@ export const JobsView: React.FC<JobsViewProps> = ({ jobs, onCreateJob, onUpdateJ
               ) : (
                 <>
                   <div className="grid grid-cols-2 gap-2">
-                    <label className="block text-xs font-semibold text-muted-foreground">Tariffa normale<Input className="mt-1" type="number" min="0" step="0.5" value={editValues[j.id]?.rate ?? j.rate} onChange={(event) => setEditValues((current) => ({ ...current, [j.id]: { ...current[j.id], rate: event.target.value } }))} aria-label="Tariffa normale in euro all'ora" /></label>
-                    <label className="block text-xs font-semibold text-muted-foreground">Moltiplicatore extra<Input className="mt-1" type="number" min="1" step="0.1" value={editValues[j.id]?.overtimeMultiplier ?? j.overtimeMultiplier} onChange={(event) => setEditValues((current) => ({ ...current, [j.id]: { ...current[j.id], overtimeMultiplier: event.target.value } }))} aria-label="Moltiplicatore degli straordinari" /></label>
+                    <label className="block text-xs font-semibold text-muted-foreground">Tariffa normale<Input className="mt-1" type="number" min="0" step="0.5" value={editValues[j.id]?.rate ?? j.rate} onChange={(event) => { setRateChangeDecision((current) => ({ ...current, [j.id]: undefined })); setConfirmationText((current) => ({ ...current, [j.id]: '' })); setEditValues((current) => ({ ...current, [j.id]: { ...current[j.id], rate: event.target.value } })) }} aria-label="Tariffa normale in euro all'ora" /></label>
+                    <label className="block text-xs font-semibold text-muted-foreground">Moltiplicatore extra<Input className="mt-1" type="number" min="1" step="0.1" value={editValues[j.id]?.overtimeMultiplier ?? j.overtimeMultiplier} onChange={(event) => { setRateChangeDecision((current) => ({ ...current, [j.id]: undefined })); setConfirmationText((current) => ({ ...current, [j.id]: '' })); setEditValues((current) => ({ ...current, [j.id]: { ...current[j.id], overtimeMultiplier: event.target.value } })) }} aria-label="Moltiplicatore degli straordinari" /></label>
                   </div>
                   <p className="-mt-2 text-[11px] text-muted-foreground">La tariffa normale è l’importo orario base. Il moltiplicatore determina quanto vale un’ora straordinaria, se attivata.</p>
-                  <label className="flex items-center gap-2 text-xs text-muted-foreground"><input type="checkbox" checked={editValues[j.id]?.overtimeEnabled ?? j.overtimeEnabled} onChange={(event) => setEditValues((current) => ({ ...current, [j.id]: { ...current[j.id], overtimeEnabled: event.target.checked } }))} /> Attiva tariffa straordinari</label>
+                  <label className="flex items-center gap-2 text-xs text-muted-foreground"><input type="checkbox" checked={editValues[j.id]?.overtimeEnabled ?? j.overtimeEnabled} onChange={(event) => { setRateChangeDecision((current) => ({ ...current, [j.id]: undefined })); setConfirmationText((current) => ({ ...current, [j.id]: '' })); setEditValues((current) => ({ ...current, [j.id]: { ...current[j.id], overtimeEnabled: event.target.checked } })) }} /> Attiva tariffa straordinari</label>
                   <p className="-mt-2 text-[11px] text-muted-foreground">Se attivo, i minuti indicati come straordinari vengono calcolati con la tariffa base moltiplicata.</p>
                 </>
               )}
@@ -173,9 +230,23 @@ export const JobsView: React.FC<JobsViewProps> = ({ jobs, onCreateJob, onUpdateJ
                 </div>
               </div>
               <p className="text-xs text-muted-foreground">Se cambi cliente, conviene creare un nuovo lavoro per mantenere separata la cronologia.</p>
-              <label className="flex items-center gap-2 rounded-lg border border-border p-2 text-xs"><input type="checkbox" checked={Boolean(applyAll[j.id])} onChange={(event) => setApplyAll((current) => ({ ...current, [j.id]: event.target.checked }))} /> Applica tariffa e straordinari a tutte le registrazioni passate</label>
-              {applyAll[j.id] && <div className="space-y-2 rounded-lg border border-destructive/60 bg-destructive/10 p-3"><p className="text-xs font-semibold text-destructive">Azione pericolosa: modifica i compensi già registrati.</p><Input value={confirmationText[j.id] ?? ''} onChange={(event) => setConfirmationText((current) => ({ ...current, [j.id]: event.target.value }))} placeholder="Scrivi Conferma" aria-label="Conferma applicazione storica" /><p className="text-[11px] text-muted-foreground">Digita esattamente <strong>Conferma</strong> per abilitare il salvataggio.</p></div>}
-              <div className="flex gap-2"><Button size="sm" onClick={() => void saveEdit(j)} disabled={Boolean(applyAll[j.id]) && confirmationText[j.id] !== 'Conferma'}><Check className="mr-1 h-4 w-4" /> Salva</Button><Button size="sm" variant="outline" onClick={() => setEditingId(null)}>Annulla</Button></div>
+              {hasRateChange(j) && (
+                <div className="space-y-2 rounded-2xl border border-primary/25 bg-primary/5 p-3">
+                  <p className="text-xs font-bold">La tariffa cambia. Da quando deve valere?</p>
+                  <label className="block text-xs font-medium text-muted-foreground">Data di efficacia<Input className="mt-1" type="date" value={rateEffectiveFrom[j.id] ?? toIsoDate(new Date())} onChange={(event) => { setRateEffectiveFrom((current) => ({ ...current, [j.id]: event.target.value })); setRateChangeDecision((current) => ({ ...current, [j.id]: undefined })) }} /></label>
+                  <button type="button" role="radio" aria-checked={rateChangeDecision[j.id] === 'future'} onClick={() => setRateChangeDecision((current) => ({ ...current, [j.id]: 'future' }))} className={`w-full rounded-xl border p-3 text-left text-xs ${rateChangeDecision[j.id] === 'future' ? 'border-primary bg-primary/10' : 'border-border bg-card'}`}>
+                    <span className="block font-bold">Solo per le nuove registrazioni</span>
+                    <span className="mt-1 block text-muted-foreground">Le ore già inserite mantengono il compenso originale.</span>
+                  </button>
+                  <button type="button" role="radio" aria-checked={rateChangeDecision[j.id] === 'past'} onClick={() => setRateChangeDecision((current) => ({ ...current, [j.id]: 'past' }))} className={`w-full rounded-xl border p-3 text-left text-xs ${rateChangeDecision[j.id] === 'past' ? 'border-destructive/50 bg-destructive/5' : 'border-border bg-card'}`}>
+                    <span className="block font-bold">Aggiorna anche le registrazioni passate</span>
+                    <span className="mt-1 block text-muted-foreground">Modifica i compensi delle ore già registrate prima di oggi.</span>
+                  </button>
+                  {rateChangeDecision[j.id] === 'past' && <div className="space-y-2 rounded-xl border border-destructive/40 bg-destructive/5 p-3"><p className="text-xs font-semibold text-destructive">Questa scelta ricalcola importi storici. Scrivi “Conferma” per continuare.</p><Input value={confirmationText[j.id] ?? ''} onChange={(event) => setConfirmationText((current) => ({ ...current, [j.id]: event.target.value }))} placeholder="Conferma" aria-label="Conferma aggiornamento tariffe passate" /></div>}
+                </div>
+              )}
+              {Boolean(j.rateHistory?.length) && <details className="rounded-xl border border-border/70 px-3 py-2"><summary className="cursor-pointer text-xs font-semibold">Storico tariffe ({j.rateHistory?.length})</summary><ul className="mt-2 space-y-1 text-[11px] text-muted-foreground">{j.rateHistory?.slice().sort((a, b) => b.effectiveFrom.localeCompare(a.effectiveFrom)).map((item) => <li key={item.id} className="flex justify-between gap-2"><span>Dal {item.effectiveFrom}</span><span className="font-semibold text-foreground">{formatCurrency(item.rate)}/h{item.overtimeEnabled ? ` · straordinari ${item.overtimeMultiplier}×` : ''}</span></li>)}</ul></details>}
+              <div className="flex gap-2"><Button size="sm" onClick={() => void saveEdit(j)} disabled={hasRateChange(j) && (!rateChangeDecision[j.id] || (rateChangeDecision[j.id] === 'past' && confirmationText[j.id] !== 'Conferma'))}><Check className="mr-1 h-4 w-4" /> Salva</Button><Button size="sm" variant="outline" onClick={() => setEditingId(null)}>Annulla</Button></div>
             </div> : <div className="flex justify-between items-start">
               <div className="flex min-w-0 items-start gap-2.5">
                 <span className="mt-1 h-9 w-1.5 shrink-0 rounded-full" style={{ backgroundColor: j.color }} />
@@ -246,7 +317,7 @@ export const JobsView: React.FC<JobsViewProps> = ({ jobs, onCreateJob, onUpdateJ
           <form onSubmit={handleCreateJob} className="space-y-2">
             <div className="flex gap-2">
               <Input placeholder="Nome (es. Ripetizioni)" value={name} onChange={(e) => setName(e.target.value)} required />
-              <Input placeholder="Cliente" value={client} onChange={(e) => setClient(e.target.value)} />
+              <Input placeholder="Cliente" list="known-clients" value={client} onChange={(e) => setClient(e.target.value)} />
             </div>
             <label className="flex items-center gap-2 rounded-lg border border-border p-2 text-xs">
               <input

@@ -1,10 +1,13 @@
+/** Covers the main job, shift registration, payment and report user flows. */
 import { describe, expect, it, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { JobsView } from '@/components/jobs/JobsView'
 import { RegisterView } from '@/components/register/RegisterView'
+import { CalendarView } from '@/components/register/CalendarView'
 import { PaymentsView } from '@/components/payments/PaymentsView'
 import { ReportView } from '@/components/report/ReportView'
+import { toIsoDate } from '@/lib/utils'
 
 const job = {
   id: 'job-1',
@@ -20,7 +23,7 @@ const job = {
 const entry = {
   id: 'entry-1',
   jobId: job.id,
-  date: new Date().toISOString().slice(0, 10),
+  date: toIsoDate(new Date()),
   start: '16:00',
   end: '18:00',
   minutes: 120,
@@ -35,13 +38,15 @@ const entry = {
 }
 
 const noopAsync = async () => {}
+const noopPayment = async () => true
+const noopRecordPartialPayment = async () => true
 
 describe('main user workflows', () => {
   it('creates a job with its client and hourly rate', async () => {
     const user = userEvent.setup()
     const onCreateJob = vi.fn().mockResolvedValue(undefined)
 
-    render(<JobsView jobs={[]} onCreateJob={onCreateJob} onUpdateJob={noopAsync} onDeleteJob={noopAsync} onAddPreset={noopAsync} onDeletePreset={noopAsync} />)
+    render(<JobsView jobs={[]} clients={[]} onCreateJob={onCreateJob} onUpdateJob={noopAsync} onDeleteJob={noopAsync} onAddPreset={noopAsync} onDeletePreset={noopAsync} onCreateClient={noopAsync} onUpdateClient={noopAsync} />)
     await user.type(screen.getByPlaceholderText('Nome (es. Ripetizioni)'), 'Pattinaggio')
     await user.type(screen.getByPlaceholderText('Cliente'), 'ASD Pieris')
     await user.type(screen.getByPlaceholderText('Tariffa €/ora'), '10')
@@ -54,21 +59,21 @@ describe('main user workflows', () => {
     const user = userEvent.setup()
     const onUpdateJob = vi.fn().mockResolvedValue(undefined)
 
-    render(<JobsView jobs={[job]} onCreateJob={noopAsync} onUpdateJob={onUpdateJob} onDeleteJob={noopAsync} onAddPreset={noopAsync} onDeletePreset={noopAsync} />)
+    render(<JobsView jobs={[job]} clients={[]} onCreateJob={noopAsync} onUpdateJob={onUpdateJob} onDeleteJob={noopAsync} onAddPreset={noopAsync} onDeletePreset={noopAsync} onCreateClient={noopAsync} onUpdateClient={noopAsync} />)
     await user.click(screen.getByRole('button', { name: 'Modifica Babysitter' }))
     const nameInput = screen.getByRole('textbox', { name: 'Nome del lavoro' })
     await user.clear(nameInput)
     await user.type(nameInput, 'Baby Sitter')
     await user.click(screen.getByRole('button', { name: /Salva/ }))
 
-    expect(onUpdateJob).toHaveBeenCalledWith('job-1', 'Baby Sitter', 'Martina', 15, false, 1.5, false, '#7aa6bd')
+    expect(onUpdateJob).toHaveBeenCalledWith('job-1', 'Baby Sitter', 'Martina', 15, false, 1.5, false, '#7aa6bd', entry.date)
   })
 
   it('adds a work entry with normalized time and break values', async () => {
     const user = userEvent.setup()
     const onAddEntry = vi.fn().mockResolvedValue(undefined)
 
-    render(<RegisterView jobs={[job]} entries={[]} trashEntries={[]} onAddEntry={onAddEntry} onUpdateEntry={noopAsync} onDeleteEntry={noopAsync} onRestoreEntry={noopAsync} onPermanentlyDeleteEntry={noopAsync} onCreateJob={noopAsync} />)
+    render(<RegisterView jobs={[job]} entries={[]} trashEntries={[]} recurringShifts={[]} onAddRecurringShift={noopAsync} onRemoveRecurringShift={noopAsync} onAddEntry={onAddEntry} onUpdateEntry={noopAsync} onDeleteEntry={noopAsync} onRestoreEntry={noopAsync} onPermanentlyDeleteEntry={noopAsync} onCreateJob={noopAsync} />)
     await user.clear(screen.getByRole('textbox', { name: 'Orario di inizio' }))
     await user.type(screen.getByRole('textbox', { name: 'Orario di inizio' }), '0900')
     await user.clear(screen.getByRole('textbox', { name: 'Orario di fine' }))
@@ -83,18 +88,17 @@ describe('main user workflows', () => {
   it('shows and confirms a recurring shift in the quick agenda widget', async () => {
     const user = userEvent.setup()
     const onAddEntry = vi.fn().mockResolvedValue(undefined)
-    const today = new Date()
-    const configKeys = ['workflow-recurring-shifts', 'workflow-widgets-config-v2']
-    const oldValues = configKeys.map((key) => localStorage.getItem(key))
-    localStorage.setItem(configKeys[0], JSON.stringify([{
+    const configKey = 'workflow-widgets-config-v2'
+    const oldValue = localStorage.getItem(configKey)
+    const recurringShift = {
       id: 'shift-1',
       jobId: job.id,
-      weekday: today.getDay(),
+      weekday: new Date().getDay(),
       start: '09:00',
       end: '12:00',
       breakMinutes: 15,
-    }]))
-    localStorage.setItem(configKeys[1], JSON.stringify({
+    }
+    localStorage.setItem(configKey, JSON.stringify({
       timer: false,
       quickLog: true,
       unpaidClients: false,
@@ -106,18 +110,37 @@ describe('main user workflows', () => {
     }))
 
     try {
-      render(<RegisterView jobs={[job]} entries={[]} trashEntries={[]} onAddEntry={onAddEntry} onUpdateEntry={noopAsync} onDeleteEntry={noopAsync} onRestoreEntry={noopAsync} onPermanentlyDeleteEntry={noopAsync} onCreateJob={noopAsync} />)
+      render(<RegisterView jobs={[job]} entries={[]} trashEntries={[]} recurringShifts={[recurringShift]} onAddRecurringShift={noopAsync} onRemoveRecurringShift={noopAsync} onAddEntry={onAddEntry} onUpdateEntry={noopAsync} onDeleteEntry={noopAsync} onRestoreEntry={noopAsync} onPermanentlyDeleteEntry={noopAsync} onCreateJob={noopAsync} />)
 
       expect(screen.getByText('Agenda di oggi')).toBeVisible()
       await user.click(screen.getAllByRole('button', { name: 'Conferma' })[0])
 
       expect(onAddEntry).toHaveBeenCalledWith('job-1', entry.date, '09:00', '12:00', 15, 0, '')
     } finally {
-      configKeys.forEach((key, index) => {
-        if (oldValues[index] === null) localStorage.removeItem(key)
-        else localStorage.setItem(key, oldValues[index]!)
-      })
+      if (oldValue === null) localStorage.removeItem(configKey)
+      else localStorage.setItem(configKey, oldValue)
     }
+  })
+
+  it('highlights today and shows event dots with a job-color legend', () => {
+    const today = toIsoDate(new Date())
+    const secondJob = { ...job, id: 'job-2', name: 'Lingue', color: '#b58bc4' }
+    const calendarEntries = [
+      { ...entry, id: 'calendar-1', date: today },
+      { ...entry, id: 'calendar-2', date: today, start: '18:00', end: '19:00' },
+      { ...entry, id: 'calendar-3', jobId: secondJob.id, date: today },
+      { ...entry, id: 'calendar-4', jobId: secondJob.id, date: today, start: '19:00', end: '20:00' },
+    ]
+
+    render(<CalendarView entries={calendarEntries} jobs={[job, secondJob]} onMoveEntry={async () => true} onBack={() => {}} />)
+
+    const todayButton = screen.getByRole('button', { name: /oggi, 4 registrazioni/ })
+    expect(todayButton).toHaveAttribute('aria-pressed', 'true')
+    expect(todayButton).toHaveClass('ring-2')
+    expect(screen.getByText('+1')).toBeVisible()
+    expect(screen.getByText('Lavori del mese')).toBeVisible()
+    expect(screen.getAllByText('Babysitter').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Lingue').length).toBeGreaterThan(0)
   })
 
   it('enables only quick log and week strip by default', async () => {
@@ -128,7 +151,7 @@ describe('main user workflows', () => {
     configKeys.forEach((key) => localStorage.removeItem(key))
 
     try {
-      render(<RegisterView jobs={[job]} entries={[]} trashEntries={[]} onAddEntry={onAddEntry} onUpdateEntry={noopAsync} onDeleteEntry={noopAsync} onRestoreEntry={noopAsync} onPermanentlyDeleteEntry={noopAsync} onCreateJob={noopAsync} />)
+      render(<RegisterView jobs={[job]} entries={[]} trashEntries={[]} recurringShifts={[]} onAddRecurringShift={noopAsync} onRemoveRecurringShift={noopAsync} onAddEntry={onAddEntry} onUpdateEntry={noopAsync} onDeleteEntry={noopAsync} onRestoreEntry={noopAsync} onPermanentlyDeleteEntry={noopAsync} onCreateJob={noopAsync} />)
       await user.click(screen.getByRole('button', { name: /Personalizza/ }))
 
       expect(screen.getByLabelText('Log 1-Tap (preset e recenti)')).toBeChecked()
@@ -151,7 +174,7 @@ describe('main user workflows', () => {
     const user = userEvent.setup()
     const secondJob = { ...job, id: 'job-2', client: 'ASD Pieris' }
 
-    render(<RegisterView jobs={[job, secondJob]} entries={[]} trashEntries={[]} onAddEntry={noopAsync} onUpdateEntry={noopAsync} onDeleteEntry={noopAsync} onRestoreEntry={noopAsync} onPermanentlyDeleteEntry={noopAsync} onCreateJob={noopAsync} />)
+    render(<RegisterView jobs={[job, secondJob]} entries={[]} trashEntries={[]} recurringShifts={[]} onAddRecurringShift={noopAsync} onRemoveRecurringShift={noopAsync} onAddEntry={noopAsync} onUpdateEntry={noopAsync} onDeleteEntry={noopAsync} onRestoreEntry={noopAsync} onPermanentlyDeleteEntry={noopAsync} onCreateJob={noopAsync} />)
     const jobSelectButton = screen.getByRole('button', { name: /Babysitter · Martina ·/, has: undefined })
     await user.click(jobSelectButton)
 
@@ -163,7 +186,7 @@ describe('main user workflows', () => {
     const user = userEvent.setup()
     const onUpdateEntry = vi.fn().mockResolvedValue(undefined)
 
-    render(<RegisterView jobs={[job]} entries={[entry]} trashEntries={[]} onAddEntry={noopAsync} onUpdateEntry={onUpdateEntry} onDeleteEntry={noopAsync} onRestoreEntry={noopAsync} onPermanentlyDeleteEntry={noopAsync} onCreateJob={noopAsync} />)
+    render(<RegisterView jobs={[job]} entries={[entry]} trashEntries={[]} recurringShifts={[]} onAddRecurringShift={noopAsync} onRemoveRecurringShift={noopAsync} onAddEntry={noopAsync} onUpdateEntry={onUpdateEntry} onDeleteEntry={noopAsync} onRestoreEntry={noopAsync} onPermanentlyDeleteEntry={noopAsync} onCreateJob={noopAsync} />)
     await user.click(screen.getByRole('button', { name: 'Modifica entrata' }))
     const startInputs = screen.getAllByRole('textbox', { name: 'Orario di inizio' })
     await user.clear(startInputs[startInputs.length - 1])
@@ -175,9 +198,9 @@ describe('main user workflows', () => {
 
   it('confirms a selected payment with optional details', async () => {
     const user = userEvent.setup()
-    const onMarkEntriesPaid = vi.fn().mockResolvedValue(undefined)
+    const onMarkEntriesPaid = vi.fn().mockResolvedValue(true)
 
-    render(<PaymentsView jobs={[job]} entries={[entry]} onMarkEntriesPaid={onMarkEntriesPaid} onUpdatePayment={noopAsync} onCancelPayment={noopAsync} />)
+    render(<PaymentsView jobs={[job]} entries={[entry]} payments={[]} onMarkEntriesPaid={onMarkEntriesPaid} onRecordPartialPayment={noopRecordPartialPayment} onCancelPaymentTransaction={noopPayment} onUpdatePayment={noopAsync} onCancelPayment={noopAsync} />)
     await user.click(screen.getByRole('checkbox', { name: 'Seleziona Babysitter' }))
     await user.click(screen.getByRole('button', { name: 'Aggiungi dettagli facoltativi' }))
     await user.click(screen.getByRole('button', { name: 'Conferma come pagato' }))
@@ -191,7 +214,7 @@ describe('main user workflows', () => {
     const onUpdatePayment = vi.fn().mockResolvedValue(undefined)
     const onCancelPayment = vi.fn().mockResolvedValue(undefined)
 
-    render(<PaymentsView jobs={[job]} entries={[paidEntry]} onMarkEntriesPaid={noopAsync} onUpdatePayment={onUpdatePayment} onCancelPayment={onCancelPayment} />)
+    render(<PaymentsView jobs={[job]} entries={[paidEntry]} payments={[]} onMarkEntriesPaid={noopPayment} onRecordPartialPayment={noopRecordPartialPayment} onCancelPaymentTransaction={noopPayment} onUpdatePayment={onUpdatePayment} onCancelPayment={onCancelPayment} />)
     await user.click(screen.getByRole('button', { name: /Già pagati/ }))
     await user.click(screen.getByRole('button', { name: 'Modifica dettagli pagamento' }))
     await user.click(screen.getByRole('button', { name: /Salva/ }))
@@ -260,7 +283,7 @@ describe('main user workflows', () => {
     const user = userEvent.setup()
     const onCreateJob = vi.fn().mockResolvedValue(undefined)
 
-    render(<JobsView jobs={[]} onCreateJob={onCreateJob} onUpdateJob={noopAsync} onDeleteJob={noopAsync} onAddPreset={noopAsync} onDeletePreset={noopAsync} />)
+    render(<JobsView jobs={[]} clients={[]} onCreateJob={onCreateJob} onUpdateJob={noopAsync} onDeleteJob={noopAsync} onAddPreset={noopAsync} onDeletePreset={noopAsync} onCreateClient={noopAsync} onUpdateClient={noopAsync} />)
     await user.type(screen.getByPlaceholderText('Nome (es. Ripetizioni)'), 'Croce Rossa')
     await user.click(screen.getByRole('checkbox', { name: /Attività non retribuita/ }))
     await user.click(screen.getByRole('button', { name: 'Crea' }))
@@ -269,14 +292,14 @@ describe('main user workflows', () => {
 
     const volunteerJob = { ...job, id: 'job-vol', name: 'Croce Rossa', rate: 0 }
     const volunteerEntry = { ...entry, id: 'entry-vol', jobId: 'job-vol', rate: 0, overtimeRate: 0, paid: false }
-    render(<PaymentsView jobs={[volunteerJob]} entries={[volunteerEntry]} onMarkEntriesPaid={noopAsync} onUpdatePayment={noopAsync} onCancelPayment={noopAsync} />)
+    render(<PaymentsView jobs={[volunteerJob]} entries={[volunteerEntry]} payments={[]} onMarkEntriesPaid={noopPayment} onRecordPartialPayment={noopRecordPartialPayment} onCancelPaymentTransaction={noopPayment} onUpdatePayment={noopAsync} onCancelPayment={noopAsync} />)
     expect(screen.queryByRole('checkbox', { name: 'Seleziona Croce Rossa' })).not.toBeInTheDocument()
   })
 
   it('tracks partial advances and computes remaining amount due in PaymentsView', async () => {
     const user = userEvent.setup()
 
-    render(<PaymentsView jobs={[job]} entries={[entry]} onMarkEntriesPaid={noopAsync} onUpdatePayment={noopAsync} onCancelPayment={noopAsync} />)
+    render(<PaymentsView jobs={[job]} entries={[entry]} payments={[]} onMarkEntriesPaid={noopPayment} onRecordPartialPayment={noopRecordPartialPayment} onCancelPaymentTransaction={noopPayment} onUpdatePayment={noopAsync} onCancelPayment={noopAsync} />)
     await user.click(screen.getByRole('button', { name: 'Acconto' }))
     await user.type(screen.getByRole('spinbutton', { name: 'Importo acconto' }), '10')
     await user.click(screen.getByRole('button', { name: 'Salva acconto' }))
@@ -284,12 +307,31 @@ describe('main user workflows', () => {
     expect(screen.getAllByText(/20,00/).length).toBeGreaterThan(0)
   })
 
+  it('records a partial payment against the selected job', async () => {
+    const user = userEvent.setup()
+    const onRecordPartialPayment = vi.fn().mockResolvedValue(true)
+
+    render(<PaymentsView jobs={[job]} entries={[entry]} payments={[]} onMarkEntriesPaid={noopPayment} onRecordPartialPayment={onRecordPartialPayment} onCancelPaymentTransaction={noopPayment} onUpdatePayment={noopAsync} onCancelPayment={noopAsync} />)
+    await user.click(screen.getByRole('button', { name: 'Registra' }))
+    await user.type(screen.getByRole('spinbutton', { name: 'Importo' }), '10')
+    await user.click(screen.getByRole('button', { name: /Registra 10,00/ }))
+
+    expect(onRecordPartialPayment).toHaveBeenCalledWith(job.id, 10, entry.date, null, null)
+  })
+
+  it('does not re-list legacy fully paid entries while the partial-payment migration is pending', () => {
+    const paidEntry = { ...entry, paid: true, amountPaid: 0, paidAt: `${entry.date}T12:00:00.000Z` }
+    render(<PaymentsView jobs={[job]} entries={[paidEntry]} payments={[]} onMarkEntriesPaid={noopPayment} onRecordPartialPayment={noopRecordPartialPayment} onCancelPaymentTransaction={noopPayment} onUpdatePayment={noopAsync} onCancelPayment={noopAsync} />)
+
+    expect(screen.queryByRole('checkbox', { name: 'Seleziona Babysitter' })).not.toBeInTheDocument()
+  })
+
   it('logs a work entry in one tap from the quick log widget', async () => {
     const user = userEvent.setup()
     const onAddEntry = vi.fn().mockResolvedValue(undefined)
     const jobWithPreset = { ...job, presets: [{ id: 'p-1', start: '14:00', end: '16:00' }] }
 
-    render(<RegisterView jobs={[jobWithPreset]} entries={[]} trashEntries={[]} onAddEntry={onAddEntry} onUpdateEntry={noopAsync} onDeleteEntry={noopAsync} onRestoreEntry={noopAsync} onPermanentlyDeleteEntry={noopAsync} onCreateJob={noopAsync} />)
+    render(<RegisterView jobs={[jobWithPreset]} entries={[]} trashEntries={[]} recurringShifts={[]} onAddRecurringShift={noopAsync} onRemoveRecurringShift={noopAsync} onAddEntry={onAddEntry} onUpdateEntry={noopAsync} onDeleteEntry={noopAsync} onRestoreEntry={noopAsync} onPermanentlyDeleteEntry={noopAsync} onCreateJob={noopAsync} />)
     await user.click(screen.getByRole('button', { name: /Babysitter · 14:00–16:00/ }))
 
     expect(onAddEntry).toHaveBeenCalledWith('job-1', entry.date, '14:00', '16:00', 0, 0, '')

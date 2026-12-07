@@ -1,3 +1,4 @@
+-- Creates an authenticated function that deletes only the caller's account and workspace data.
 CREATE OR REPLACE FUNCTION public.delete_own_account()
 RETURNS void
 LANGUAGE plpgsql

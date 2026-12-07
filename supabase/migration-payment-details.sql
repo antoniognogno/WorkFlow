@@ -1,3 +1,4 @@
+-- Adds payment timestamps, methods and notes to recorded work entries.
 ALTER TABLE public.entries ADD COLUMN IF NOT EXISTS paid_at TIMESTAMPTZ;
 ALTER TABLE public.entries ADD COLUMN IF NOT EXISTS payment_method TEXT;
 ALTER TABLE public.entries ADD COLUMN IF NOT EXISTS payment_note TEXT;

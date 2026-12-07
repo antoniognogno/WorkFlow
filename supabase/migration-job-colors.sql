@@ -1,3 +1,4 @@
+-- Adds a display color to jobs and backfills existing rows with the default palette color.
 ALTER TABLE public.jobs ADD COLUMN IF NOT EXISTS color TEXT;
 
 WITH ranked_jobs AS (

@@ -1,3 +1,4 @@
+/** Provides the shared button component, visual variants and size options. */
 import type { ButtonHTMLAttributes } from 'react'
 import { cn } from '@/lib/utils'
 

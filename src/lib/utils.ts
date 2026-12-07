@@ -1,3 +1,4 @@
+/** Contains shared class-name, formatting, time-calculation and local-date helpers. */
 import { type ClassValue, clsx } from 'clsx'
 import { twMerge } from 'tailwind-merge'
 

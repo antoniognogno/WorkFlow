@@ -1,10 +1,13 @@
+/** Displays unpaid work and records payment status and payment details. */
 import React, { useState } from 'react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
-import { formatCurrency, formatDateItalian, formatDateLongItalian, formatDuration, getPeriodRange } from '@/lib/utils'
+import { formatCurrency, formatDateItalian, formatDateLongItalian, formatDuration, getPeriodRange, toIsoDate } from '@/lib/utils'
 import { ArrowLeft, CalendarRange, CheckCircle2, ChevronDown, Pencil, Plus, ReceiptText, Trash2, WalletCards } from 'lucide-react'
 import { Select } from '@/components/ui/select'
 import { Input } from '@/components/ui/input'
+import type { Payment } from '@/lib/workflow-repository'
+import { allocateOldestFirst } from '@/lib/payment-allocation'
 
 interface PaymentAdvance {
   id: string
@@ -40,6 +43,7 @@ interface Entry {
   overtimeMinutes: number
   overtimeRate: number
   paid: boolean
+  amountPaid?: number
   paidAt: string | null
   paymentMethod: string | null
   paymentNote: string | null
@@ -48,7 +52,10 @@ interface Entry {
 interface PaymentsViewProps {
   jobs: Job[]
   entries: Entry[]
-  onMarkEntriesPaid: (ids: string[], paidDate: string, paymentMethod: string | null, paymentNote: string | null) => Promise<void>
+  payments: Payment[]
+  onMarkEntriesPaid: (ids: string[], paidDate: string, paymentMethod: string | null, paymentNote: string | null) => Promise<boolean>
+  onRecordPartialPayment: (jobId: string, amount: number, paidDate: string, paymentMethod: string | null, paymentNote: string | null) => Promise<boolean>
+  onCancelPaymentTransaction: (id: string) => Promise<boolean>
   onUpdatePayment: (id: string, paidDate: string, paymentMethod: string | null, paymentNote: string | null) => Promise<void>
   onCancelPayment: (id: string) => Promise<void>
 }
@@ -58,15 +65,23 @@ type StatementPeriod = 'day' | 'week' | 'month' | 'quarter' | 'semester' | 'year
 
 const amountFor = (entry: Entry) =>
   (entry.minutes / 60) * entry.rate + (entry.overtimeMinutes / 60) * (entry.overtimeRate || entry.rate)
+const amountDueFor = (entry: Entry) => {
+  const paid = entry.amountPaid && entry.amountPaid > 0 ? entry.amountPaid : entry.paid ? amountFor(entry) : 0
+  return Math.max(0, Math.round((amountFor(entry) - paid) * 100) / 100)
+}
 
 const rollingRange = (days: number): [string, string] => {
   const end = new Date()
   const start = new Date(end)
   start.setDate(end.getDate() - (days - 1))
-  return [start.toISOString().slice(0, 10), end.toISOString().slice(0, 10)]
+  return [toIsoDate(start), toIsoDate(end)]
 }
 
-export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, onMarkEntriesPaid, onUpdatePayment, onCancelPayment }) => {
+/**
+ * Payments page for outstanding balances, partial receipts, payment history,
+ * and period statements.
+ */
+export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, payments, onMarkEntriesPaid, onRecordPartialPayment, onCancelPaymentTransaction, onUpdatePayment, onCancelPayment }) => {
   const [period, setPeriod] = useState<Period>('last30')
   const [offset, setOffset] = useState(0)
   const [customFrom, setCustomFrom] = useState('')
@@ -82,7 +97,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, onMar
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [showPaid, setShowPaid] = useState(() => localStorage.getItem('workflow-payments-show-paid') === 'true')
   const [paymentMethod, setPaymentMethod] = useState('')
-  const [paymentDate, setPaymentDate] = useState(() => new Date().toISOString().slice(0, 10))
+  const [paymentDate, setPaymentDate] = useState(() => toIsoDate(new Date()))
   const [paymentNote, setPaymentNote] = useState('')
   const [showPaymentDetails, setShowPaymentDetails] = useState(false)
   const [showStatement, setShowStatement] = useState(false)
@@ -101,6 +116,16 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, onMar
   const [advanceClient, setAdvanceClient] = useState('')
   const [advanceAmount, setAdvanceAmount] = useState('')
   const [advanceNote, setAdvanceNote] = useState('')
+  const [partialJobId, setPartialJobId] = useState('')
+  const [partialAmount, setPartialAmount] = useState('')
+  const [partialDate, setPartialDate] = useState(() => toIsoDate(new Date()))
+  const [partialMethod, setPartialMethod] = useState('')
+  const [partialNote, setPartialNote] = useState('')
+  const [showPaymentHistory, setShowPaymentHistory] = useState(false)
+  const [showPartialForm, setShowPartialForm] = useState(false)
+  const [showPartialDetails, setShowPartialDetails] = useState(false)
+  const [cancelTransactionId, setCancelTransactionId] = useState<string | null>(null)
+  const [transactionConfirmation, setTransactionConfirmation] = useState('')
 
   const saveAdvances = (next: PaymentAdvance[]) => {
     setAdvances(next)
@@ -122,7 +147,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, onMar
         id: crypto.randomUUID(),
         client: targetClient,
         amount,
-        date: new Date().toISOString().slice(0, 10),
+        date: toIsoDate(new Date()),
         note: advanceNote.trim(),
       },
     ])
@@ -143,7 +168,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, onMar
 
   const getJob = (id: string) => jobs.find((job) => job.id === id)
   const periodEntries = entries.filter((entry) => entry.date >= startDate && entry.date <= endDate)
-  const unpaidEntries = periodEntries.filter((entry) => !entry.paid && amountFor(entry) > 0)
+  const unpaidEntries = periodEntries.filter((entry) => amountDueFor(entry) > 0)
   const unpaidClients = Array.from(new Set(
     unpaidEntries.map((entry) => getJob(entry.jobId)?.client || '').filter(Boolean),
   ))
@@ -163,7 +188,11 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, onMar
     const paymentDate = entry.paidAt?.slice(0, 10) ?? entry.date
     return paymentDate >= statementStart && paymentDate <= statementEnd
   })
-  const statementTotal = statementEntries.reduce((sum, entry) => sum + amountFor(entry), 0)
+  const activePayments = payments.filter((payment) => payment.status === 'completed')
+  const statementPayments = activePayments.filter((payment) => payment.paidAt >= statementStart && payment.paidAt <= statementEnd)
+  const statementTotal = statementPayments.length > 0
+    ? statementPayments.reduce((sum, payment) => sum + payment.amount, 0)
+    : statementEntries.reduce((sum, entry) => sum + amountFor(entry), 0)
   const statementDayCount = Math.max(
     1,
     Math.round((new Date(`${statementEnd}T12:00:00`).getTime() - new Date(`${statementStart}T12:00:00`).getTime()) / 86400000) + 1,
@@ -174,22 +203,37 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, onMar
   statementPreviousStart.setDate(statementPreviousStart.getDate() - statementDayCount + 1)
   const statementPreviousEntries = allPaidEntries.filter((entry) => {
     const paymentDate = entry.paidAt?.slice(0, 10) ?? entry.date
-    return paymentDate >= statementPreviousStart.toISOString().slice(0, 10)
-      && paymentDate <= statementPreviousEnd.toISOString().slice(0, 10)
+    return paymentDate >= toIsoDate(statementPreviousStart)
+      && paymentDate <= toIsoDate(statementPreviousEnd)
   })
-  const statementPreviousTotal = statementPreviousEntries.reduce((sum, entry) => sum + amountFor(entry), 0)
+  const statementPreviousPayments = activePayments.filter((payment) => payment.paidAt >= toIsoDate(statementPreviousStart) && payment.paidAt <= toIsoDate(statementPreviousEnd))
+  const statementPreviousTotal = statementPreviousPayments.length > 0
+    ? statementPreviousPayments.reduce((sum, payment) => sum + payment.amount, 0)
+    : statementPreviousEntries.reduce((sum, entry) => sum + amountFor(entry), 0)
   const statementVariation = statementPreviousTotal > 0
     ? ((statementTotal - statementPreviousTotal) / statementPreviousTotal) * 100
     : statementTotal > 0 ? 100 : 0
-  const statementAverage = statementEntries.length > 0 ? statementTotal / statementEntries.length : 0
-  const statementByJob = [...statementEntries].reduce((groups, entry) => {
-    const jobName = getJob(entry.jobId)?.name ?? 'Lavoro'
+  const statementAverage = (statementPayments.length || statementEntries.length) > 0
+    ? statementTotal / (statementPayments.length || statementEntries.length)
+    : 0
+  const statementCount = statementPayments.length || statementEntries.length
+  const statementByJob = statementPayments.length > 0
+    ? statementPayments.reduce((groups, payment) => {
+    const jobName = getJob(payment.jobId)?.name ?? 'Lavoro'
     const current = groups.get(jobName) ?? { entries: 0, total: 0 }
     current.entries += 1
-    current.total += amountFor(entry)
+    current.total += payment.amount
     groups.set(jobName, current)
     return groups
   }, new Map<string, { entries: number; total: number }>())
+    : [...statementEntries].reduce((groups, entry) => {
+      const jobName = getJob(entry.jobId)?.name ?? 'Lavoro'
+      const current = groups.get(jobName) ?? { entries: 0, total: 0 }
+      current.entries += 1
+      current.total += amountFor(entry)
+      groups.set(jobName, current)
+      return groups
+    }, new Map<string, { entries: number; total: number }>())
 
   const beginPaymentEdit = (entry: Entry) => {
     setEditingPaymentId(entry.id)
@@ -215,6 +259,9 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, onMar
   const renderPaidEntry = (entry: Entry) => {
     const isEditing = editingPaymentId === entry.id
     const isCancelling = cancelPaymentId === entry.id
+    const managedByLedger = payments.some((payment) =>
+      payment.status === 'completed' && payment.allocations.some((allocation) => allocation.entryId === entry.id),
+    )
     const job = getJob(entry.jobId)
     return (
       <div key={entry.id} className="rounded-2xl border border-border/80 bg-background/40 p-3">
@@ -248,13 +295,14 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, onMar
               )}
             </div>
           )}
-          {!isEditing && (
+          {!isEditing && !managedByLedger && (
             <div className="flex shrink-0 flex-col gap-1">
               <Button variant="ghost" size="icon" className="h-8 w-8" onClick={() => beginPaymentEdit(entry)} aria-label="Modifica dettagli pagamento"><Pencil className="h-3.5 w-3.5" /></Button>
               <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={() => { setCancelPaymentId(entry.id); setCancelConfirmation('') }} aria-label="Annulla pagamento"><WalletCards className="h-3.5 w-3.5" /></Button>
             </div>
           )}
         </div>
+        {managedByLedger && <p className="mt-2 text-[10px] text-muted-foreground">Gestisci questo incasso dalla cronologia pagamenti.</p>}
         {isCancelling && (
           <div className="mt-3 rounded-xl border border-destructive/60 bg-destructive/10 p-3 text-xs">
             <p className="font-semibold text-destructive">Le ore resteranno, ma questo importo tornerà tra quelli da ricevere.</p>
@@ -294,7 +342,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, onMar
                 </div>
               </div>
               <p className="rounded-full bg-surface-raised px-2.5 py-1 text-xs font-semibold text-muted-foreground">
-                {statementEntries.length} {statementEntries.length === 1 ? 'operazione' : 'operazioni'}
+                {statementCount} {statementCount === 1 ? 'operazione' : 'operazioni'}
               </p>
             </div>
           </CardContent>
@@ -305,7 +353,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, onMar
             <CardContent className="p-4">
               <p className="text-xs text-muted-foreground">Media per operazione</p>
               <p className="mt-2 text-xl font-black">{formatCurrency(statementAverage)}</p>
-              <p className="mt-1 text-[11px] text-muted-foreground">{statementEntries.length} pagamenti ricevuti</p>
+              <p className="mt-1 text-[11px] text-muted-foreground">{statementCount} pagamenti ricevuti</p>
             </CardContent>
           </Card>
           <Card>
@@ -368,7 +416,20 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, onMar
 
         <Card>
           <CardContent className="p-4">
-            {statementEntries.length === 0 ? <p className="py-6 text-center text-sm text-muted-foreground">Nessun incasso nel periodo selezionato.</p> : (
+            {statementCount === 0 ? <p className="py-6 text-center text-sm text-muted-foreground">Nessun incasso nel periodo selezionato.</p> : statementPayments.length > 0 ? (
+              <div className="space-y-2">
+                {statementPayments.map((payment) => (
+                  <div key={payment.id} className="flex items-center justify-between gap-3 rounded-xl border border-border/60 bg-surface-raised/35 p-3">
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-semibold">{getJob(payment.jobId)?.name ?? 'Lavoro'}</p>
+                      <p className="text-xs text-muted-foreground">{formatDateItalian(payment.paidAt)}{payment.paymentMethod ? ` · ${payment.paymentMethod}` : ''}</p>
+                      {payment.paymentNote && <p className="text-xs text-muted-foreground">{payment.paymentNote}</p>}
+                    </div>
+                    <p className="shrink-0 text-sm font-bold text-success">{formatCurrency(payment.amount)}</p>
+                  </div>
+                ))}
+              </div>
+            ) : (
               <div className="space-y-2">
                 {statementEntries.map(renderPaidEntry)}
               </div>
@@ -380,10 +441,12 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, onMar
   }
   const selectedEntries = unpaidEntries.filter((entry) => selectedIds.includes(entry.id))
   const selectedMinutes = selectedEntries.reduce((sum, entry) => sum + entry.minutes + entry.overtimeMinutes, 0)
-  const selectedAmount = selectedEntries.reduce((sum, entry) => sum + amountFor(entry), 0)
-  const currentMonth = new Date().toISOString().slice(0, 7)
-  const receivedThisMonth = entries.filter((entry) => entry.paid && (entry.paidAt?.slice(0, 7) ?? '') === currentMonth).reduce((sum, entry) => sum + amountFor(entry), 0)
-  const dueThisMonth = entries.filter((entry) => !entry.paid && entry.date.startsWith(currentMonth)).reduce((sum, entry) => sum + amountFor(entry), 0)
+  const selectedAmount = selectedEntries.reduce((sum, entry) => sum + amountDueFor(entry), 0)
+  const currentMonth = toIsoDate(new Date()).slice(0, 7)
+  const receivedThisMonth = activePayments.length > 0
+    ? activePayments.filter((payment) => payment.paidAt.startsWith(currentMonth)).reduce((sum, payment) => sum + payment.amount, 0)
+    : entries.filter((entry) => entry.paid && (entry.paidAt?.slice(0, 7) ?? '') === currentMonth).reduce((sum, entry) => sum + amountFor(entry), 0)
+  const dueThisMonth = entries.filter((entry) => entry.date.startsWith(currentMonth)).reduce((sum, entry) => sum + amountDueFor(entry), 0)
 
   const groupedEntries = (() => {
     const groups = new Map<string, Entry[]>()
@@ -412,21 +475,58 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, onMar
   }
 
   const confirmPayment = async () => {
-    await onMarkEntriesPaid(selectedEntries.map((entry) => entry.id), paymentDate, paymentMethod || null, paymentNote.trim() || null)
+    const saved = await onMarkEntriesPaid(selectedEntries.map((entry) => entry.id), paymentDate, paymentMethod || null, paymentNote.trim() || null)
+    if (!saved) return
     setSelectedIds([])
     setPaymentMethod('')
     setPaymentNote('')
-    setPaymentDate(new Date().toISOString().slice(0, 10))
+    setPaymentDate(toIsoDate(new Date()))
     setShowPaymentDetails(false)
   }
 
-  const visibleGrossDue = visibleUnpaidEntries.reduce((sum, entry) => sum + amountFor(entry), 0)
+  const visibleGrossDue = visibleUnpaidEntries.reduce((sum, entry) => sum + amountDueFor(entry), 0)
   const visibleAdvances = clientFilter === 'all'
     ? advances
     : advances.filter((item) => item.client === clientFilter)
   const visibleAdvancesTotal = visibleAdvances.reduce((sum, item) => sum + item.amount, 0)
   const visibleNetRemaining = Math.max(0, visibleGrossDue - visibleAdvancesTotal)
   const totalAllAdvances = advances.reduce((sum, item) => sum + item.amount, 0)
+  const jobsWithDue = jobs.filter((job) => entries.some((entry) => entry.jobId === job.id && amountDueFor(entry) > 0))
+  const selectedPartialJob = jobsWithDue.find((job) => job.id === partialJobId) ?? jobsWithDue[0]
+  const selectedPartialEntries = selectedPartialJob
+    ? entries.filter((entry) => entry.jobId === selectedPartialJob.id && amountDueFor(entry) > 0)
+    : []
+  const selectedPartialDue = selectedPartialEntries.reduce((sum, entry) => sum + amountDueFor(entry), 0)
+  const partialAmountValue = Number(partialAmount)
+  const partialPreview = Number.isFinite(partialAmountValue) && partialAmountValue > 0
+    ? allocateOldestFirst(selectedPartialEntries.map((entry) => ({
+      id: entry.id,
+      date: entry.date,
+      start: entry.start,
+      amount: amountFor(entry),
+      amountPaid: entry.amountPaid ?? 0,
+    })), partialAmountValue)
+    : []
+
+  const submitPartialPayment = async (event: React.FormEvent) => {
+    event.preventDefault()
+    if (!selectedPartialJob || partialAmountValue <= 0 || partialAmountValue > selectedPartialDue) return
+    const saved = await onRecordPartialPayment(
+      selectedPartialJob.id,
+      partialAmountValue,
+      partialDate,
+      partialMethod || null,
+      partialNote.trim() || null,
+    )
+    if (saved) {
+      setPartialAmount('')
+      setPartialJobId('')
+      setPartialNote('')
+      setPartialMethod('')
+      setPartialDate(toIsoDate(new Date()))
+      setShowPartialForm(false)
+    }
+  }
 
   return (
     <div className="space-y-3.5 pb-24">
@@ -560,14 +660,14 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, onMar
                     <div className="flex w-full items-center gap-3 p-3 text-left">
                       <input type="checkbox" checked={jobSelected.length === jobEntries.length} onChange={() => toggleJob(jobEntries)} className="h-5 w-5 accent-primary" aria-label={`Seleziona ${job?.name ?? 'lavoro'}`} />
                       <span className="min-w-0 flex-1"><span className="block truncate text-sm font-bold">{job?.name ?? 'Lavoro'}</span><span className="block text-xs text-muted-foreground">{job?.client || 'Nessun cliente'} · {jobSelected.length}/{jobEntries.length} selezionate</span></span>
-                      <span className="text-sm font-bold">{formatCurrency(jobEntries.reduce((sum, entry) => sum + amountFor(entry), 0))}</span>
+                      <span className="text-sm font-bold">{formatCurrency(jobEntries.reduce((sum, entry) => sum + amountDueFor(entry), 0))}</span>
                     </div>
                     <div className="border-t border-border/60 bg-card/60 px-3">
                       {jobEntries.map((entry) => (
                         <label key={entry.id} className="flex cursor-pointer items-center gap-3 border-b border-border/50 py-2.5 last:border-0">
                           <input type="checkbox" checked={selectedIds.includes(entry.id)} onChange={() => toggleEntry(entry.id)} className="h-5 w-5 accent-primary" />
                           <span className="min-w-0 flex-1"><span className="block text-xs font-semibold">{formatDateLongItalian(entry.date)} · {entry.start}–{entry.end}</span><span className="text-[11px] text-muted-foreground">{formatDuration(entry.minutes + entry.overtimeMinutes)}</span></span>
-                          <span className="text-xs font-bold">{formatCurrency(amountFor(entry))}</span>
+                          <span className="text-xs font-bold">{formatCurrency(amountDueFor(entry))}</span>
                         </label>
                       ))}
                     </div>
@@ -576,6 +676,98 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({ jobs, entries, onMar
               })}
             </div>
           )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardContent className="space-y-3 p-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-sm font-bold">Pagamenti parziali</p>
+              <p className="text-xs text-muted-foreground">Gli importi vengono assegnati alle ore più vecchie del lavoro.</p>
+            </div>
+            <Button type="button" variant="outline" size="sm" className="shrink-0 rounded-full" disabled={jobsWithDue.length === 0} onClick={() => setShowPartialForm((value) => !value)}>
+              <Plus className="mr-1 h-3.5 w-3.5" /> {showPartialForm ? 'Chiudi' : 'Registra'}
+            </Button>
+          </div>
+          {showPartialForm && (
+            <form onSubmit={(event) => void submitPartialPayment(event)} className="space-y-3 rounded-[14px] border border-border/70 bg-surface-raised/50 p-3">
+              <label className="block text-xs text-muted-foreground">Lavoro
+                <Select
+                  value={selectedPartialJob?.id ?? ''}
+                  onChange={(value) => { setPartialJobId(value); setPartialAmount('') }}
+                  className="mt-1"
+                  options={jobsWithDue.map((job) => ({ value: job.id, label: `${job.name}${job.client ? ` · ${job.client}` : ''}` }))}
+                />
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block text-xs text-muted-foreground">Importo
+                  <Input type="number" inputMode="decimal" min="0.01" step="0.01" max={selectedPartialDue.toFixed(2)} value={partialAmount} onChange={(event) => setPartialAmount(event.target.value)} placeholder="€" className="mt-1" required />
+                </label>
+                <label className="block text-xs text-muted-foreground">Data
+                  <Input type="date" value={partialDate} onChange={(event) => setPartialDate(event.target.value)} className="mt-1" required />
+                </label>
+              </div>
+              <p className="text-xs text-muted-foreground">Residuo del lavoro: <strong className="text-foreground">{formatCurrency(selectedPartialDue)}</strong></p>
+              {partialPreview.length > 0 && (
+                <div className="space-y-1 rounded-xl bg-card/80 p-2.5 text-xs">
+                  <p className="font-semibold">Ripartizione prevista</p>
+                  {partialPreview.map((allocation) => {
+                    const entry = selectedPartialEntries.find((item) => item.id === allocation.entryId)
+                    return <p key={allocation.entryId} className="flex justify-between gap-2 text-muted-foreground"><span>{entry ? formatDateItalian(entry.date) : 'Registrazione'}</span><span>{formatCurrency(allocation.amount)}</span></p>
+                  })}
+                </div>
+              )}
+              <button type="button" onClick={() => setShowPartialDetails((value) => !value)} className="text-xs font-semibold text-primary">
+                {showPartialDetails ? 'Nascondi dettagli' : 'Metodo e nota (facoltativi)'}
+              </button>
+              {showPartialDetails && <div className="space-y-2">
+                <Select value={partialMethod} onChange={setPartialMethod} options={[{ value: '', label: 'Metodo non specificato' }, { value: 'bonifico', label: 'Bonifico bancario' }, { value: 'contanti', label: 'Contanti' }, { value: 'carta', label: 'Carta' }, { value: 'paypal', label: 'PayPal' }, { value: 'altro', label: 'Altro' }]} />
+                <Input value={partialNote} onChange={(event) => setPartialNote(event.target.value)} placeholder="Nota o riferimento" maxLength={120} />
+              </div>}
+              <Button type="submit" className="w-full" disabled={!selectedPartialJob || !Number.isFinite(partialAmountValue) || partialAmountValue <= 0 || partialAmountValue > selectedPartialDue}>
+                Registra {partialAmountValue > 0 ? formatCurrency(partialAmountValue) : 'pagamento'}
+              </Button>
+            </form>
+          )}
+          <div className="border-t border-border/60 pt-3">
+            <button type="button" onClick={() => setShowPaymentHistory((value) => !value)} className="flex w-full items-center justify-between text-sm font-semibold">
+              <span>Cronologia ({payments.length})</span>
+              <ChevronDown className={`h-4 w-4 text-muted-foreground transition-transform ${showPaymentHistory ? 'rotate-180' : ''}`} />
+            </button>
+            {showPaymentHistory && <div className="mt-3 space-y-2">
+              {payments.length === 0 ? <p className="py-3 text-center text-xs text-muted-foreground">Non ci sono ancora pagamenti registrati.</p> : [...payments].sort((first, second) => second.paidAt.localeCompare(first.paidAt)).map((payment) => {
+                const job = getJob(payment.jobId)
+                return (
+                  <div key={payment.id} className="rounded-xl border border-border/60 bg-surface-raised/35 p-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold">{job?.name ?? 'Lavoro'}</p>
+                        <p className="text-xs text-muted-foreground">{formatDateItalian(payment.paidAt)}{payment.paymentMethod ? ` · ${payment.paymentMethod}` : ''}</p>
+                        {payment.paymentNote && <p className="mt-1 text-xs text-muted-foreground">{payment.paymentNote}</p>}
+                      </div>
+                      <div className="text-right">
+                        <p className={`text-sm font-bold ${payment.status === 'completed' ? 'text-success' : 'text-muted-foreground line-through'}`}>{formatCurrency(payment.amount)}</p>
+                        <p className="text-[10px] text-muted-foreground">{payment.status === 'completed' ? 'Registrato' : 'Annullato'}</p>
+                      </div>
+                    </div>
+                    {payment.events.length > 0 && <div className="mt-2 border-t border-border/50 pt-2 text-[10px] text-muted-foreground">
+                      {payment.events.map((item) => <p key={item.id}>{item.eventType === 'created' ? 'Registrato' : 'Annullato'} · {new Date(item.createdAt).toLocaleString('it-IT')}</p>)}
+                    </div>}
+                    {payment.status === 'completed' && (cancelTransactionId === payment.id ? (
+                      <div className="mt-2 space-y-2">
+                        <Input value={transactionConfirmation} onChange={(event) => setTransactionConfirmation(event.target.value)} placeholder="Scrivi ANNULLA per confermare" aria-label="Conferma annullamento pagamento" />
+                        <div className="flex gap-2">
+                          <Button type="button" variant="outline" size="sm" className="flex-1 border-destructive bg-destructive text-destructive-foreground hover:bg-destructive/90" disabled={transactionConfirmation.trim().toUpperCase() !== 'ANNULLA'} onClick={() => void onCancelPaymentTransaction(payment.id).then((cancelled) => { if (cancelled) { setCancelTransactionId(null); setTransactionConfirmation('') } })}>Annulla pagamento</Button>
+                          <Button type="button" variant="outline" size="sm" onClick={() => { setCancelTransactionId(null); setTransactionConfirmation('') }}>Indietro</Button>
+                        </div>
+                      </div>
+                    ) : <button type="button" onClick={() => { setCancelTransactionId(payment.id); setTransactionConfirmation('') }} className="mt-2 text-xs font-semibold text-destructive">Annulla e ripristina il residuo</button>)}
+                  </div>
+                )
+              })}
+            </div>}
+          </div>
         </CardContent>
       </Card>
 

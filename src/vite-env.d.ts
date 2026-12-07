@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
 
+/** Adds TypeScript declarations for the virtual PWA service-worker module. */
 declare module 'virtual:pwa-register' {
   export interface RegisterSWOptions {
     immediate?: boolean

@@ -1,3 +1,4 @@
+/** Renders the app's reusable confirmation and feedback message dialog. */
 import React, { useState, useRef } from 'react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -33,6 +34,11 @@ const PLACEHOLDERS = ['giorno', 'data', 'ore', 'da', 'a', 'euro', 'tariffa', 'ta
 const normalizeTemplate = (template: string) =>
   template.replace('({ore} h)', '({ore})').replace('Totale: {ore} h', 'Totale: {ore}')
 
+/**
+ * Message-format editor that builds a client-ready work summary from entries,
+ * supports customizable row/total placeholders, and lets users copy or share
+ * the generated text. Templates are stored in localStorage.
+ */
 export const MessageView: React.FC<MessageViewProps> = ({ jobs, entries }) => {
   const [rowTemplate, setRowTemplate] = useState(
     normalizeTemplate(localStorage.getItem('tpl_row') || '{giorno} {data}: {da}–{a} ({ore}) → {euro}')

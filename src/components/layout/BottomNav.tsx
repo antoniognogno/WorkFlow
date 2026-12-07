@@ -1,3 +1,4 @@
+/** Renders the primary mobile navigation and communicates the active app section. */
 import { BriefcaseBusiness, CalendarDays, ClipboardList, WalletCards } from 'lucide-react'
 
 export type TabType = 'reg' | 'rep' | 'payments' | 'jobs' | 'profile'
@@ -14,6 +15,10 @@ const tabs: Array<{ id: TabType; label: string; icon: typeof CalendarDays }> = [
   { id: 'jobs', label: 'Lavori', icon: BriefcaseBusiness },
 ]
 
+/**
+ * Mobile tab navigation for the register, reports, payments and jobs pages.
+ * The profile remains available from the app header.
+ */
 export function BottomNav({ currentTab, onTabChange }: BottomNavProps) {
   return (
     <nav className="sticky bottom-0 z-40 border-t border-border/50 bg-background/80 backdrop-blur-2xl">

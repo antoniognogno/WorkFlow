@@ -1,3 +1,4 @@
+-- Adds an optional note to each recorded work entry.
 ALTER TABLE public.entries ADD COLUMN IF NOT EXISTS note TEXT;
 
 UPDATE public.entries

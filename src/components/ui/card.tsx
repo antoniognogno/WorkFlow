@@ -1,3 +1,4 @@
+/** Provides lightweight shared card and card-content layout components. */
 import type { HTMLAttributes } from 'react'
 import { cn } from '@/lib/utils'
 

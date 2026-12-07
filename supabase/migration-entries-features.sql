@@ -1,3 +1,4 @@
+-- Adds break, overtime and soft-delete fields to entries and overtime settings to jobs.
 ALTER TABLE public.entries ADD COLUMN IF NOT EXISTS break_minutes INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE public.entries ADD COLUMN IF NOT EXISTS overtime_minutes INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE public.entries ADD COLUMN IF NOT EXISTS overtime_rate NUMERIC(10, 2) NOT NULL DEFAULT 0.00;

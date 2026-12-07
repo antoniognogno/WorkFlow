@@ -1,3 +1,4 @@
+/** Defines the job color palette and helpers for selecting and validating job colors. */
 export const JOB_COLOR_PALETTE = [
   '#7aa6bd',
   '#79b8ad',

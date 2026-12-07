@@ -60,6 +60,13 @@ The dedicated Payments area supports:
 
 The statement view can be filtered by day, week, month, quarter, six months, year, or custom dates. Cancelling a payment does not remove the underlying work entry; it returns the amount to the outstanding balance.
 
+### Backup, reports, and reminders
+
+- The Profile page exports a versioned JSON backup of clients, jobs and rate history, presets, active and trashed entries, payment transactions with allocations and audit events, recurring shifts, and goals. Version-one backups remain importable.
+- Restore is an online, additive merge: records with IDs already present are left unchanged, and missing records are inserted. Existing data is never deleted. Keep a separate copy of the JSON file before restoring.
+- Report CSV exports include both the filtered entry detail and a client-level hours/compensation summary for the selected period. They are preparation aids, not tax or legal documents.
+- Turn and overdue-payment reminders are opt-in and appear inside WorkFlow while it is open. They do not generate notifications when the app is closed.
+
 ### Technical stack
 
 - React and TypeScript
@@ -121,6 +128,12 @@ The main database schema is in [supabase/schema.sql](./supabase/schema.sql). Exi
 3. [supabase/migration-job-colors.sql](./supabase/migration-job-colors.sql)
 4. [supabase/migration-entry-notes.sql](./supabase/migration-entry-notes.sql)
 5. [supabase/migration-goals.sql](./supabase/migration-goals.sql)
+6. [supabase/migration-clients.sql](./supabase/migration-clients.sql)
+7. [supabase/migration-job-rate-history.sql](./supabase/migration-job-rate-history.sql)
+8. [supabase/migration-partial-payments.sql](./supabase/migration-partial-payments.sql)
+9. [supabase/migration-recurring-shifts.sql](./supabase/migration-recurring-shifts.sql)
+
+The partial-payments migration creates the payment ledger, allocations and audit history. After applying it, record a partial receipt from **Payments → Pagamenti parziali → Registra**; the amount is assigned oldest-first to outstanding work entries. The payment history allows a transaction to be cancelled, which restores its allocated balances without deleting the audit record.
 
 The application uses RLS policies based on `auth.uid() = user_id`, so users can only access their own data through the client application.
 
@@ -139,6 +152,7 @@ The current suite covers:
 - duplicate job names with different clients;
 - payment confirmation, editing, and cancellation;
 - report grouping;
+- JSON backup validation, client-period CSV summaries, and configurable reminder rules;
 - custom select behavior;
 - date, duration, currency, and period utilities.
 
@@ -216,9 +230,12 @@ Permette di:
 
 - gestire lavori, clienti, tariffe e straordinari;
 - registrare ore, pause e attività;
+- visualizzare il calendario mensile dei turni registrati e spostarli su un’altra data;
+- ricevere avvisi per turni sovrapposti, duplicati e possibili orari invertiti;
 - distinguere lavori con lo stesso nome ma clienti diversi;
+- conservare i dati dei clienti e lo storico delle tariffe applicate ai lavori;
 - creare report filtrabili e raggruppabili;
-- confermare, modificare e annullare pagamenti;
+- confermare pagamenti, registrare acconti ripartiti sulle ore più vecchie e consultare o annullare la cronologia;
 - consultare un estratto conto per giorno, settimana, mese, trimestre, sei mesi, anno o intervallo personalizzato;
 - funzionare come PWA installabile su dispositivo mobile.
 

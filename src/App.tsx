@@ -1,14 +1,25 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
+/** Coordinates authentication, workspace data, navigation, offline sync and app-wide reminders. */
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { Toaster, toast } from 'sonner'
 import { supabase } from '@/lib/supabase'
 import { AuthView } from '@/components/auth/AuthView'
 import { BottomNav, type TabType } from '@/components/layout/BottomNav'
 import { RegisterView } from '@/components/register/RegisterView'
+import { OnboardingGuide } from '@/components/onboarding/OnboardingGuide'
 import { Eye, EyeOff, UserRound, Wifi, WifiOff } from 'lucide-react'
-import { db } from '@/db'
-import { pendingMutationsCount, queueMutation, syncPendingMutations } from '@/lib/offline-sync'
+import { db, type MutationQueueItem } from '@/db'
+import { pendingMutations, queueMutation, syncPendingMutations } from '@/lib/offline-sync'
 import { getDefaultJobColor } from '@/lib/job-colors'
-import { defaultGoals, loadGoals, saveGoals, type WorkGoals } from '@/lib/goals'
+import { toIsoDate } from '@/lib/utils'
+import { overtimeRateForDate, rateForDate } from '@/lib/job-rates'
+import { loadGoals, saveGoals, type WorkGoals } from '@/lib/goals'
+import { saveRecurringShifts, type RecurringShift } from '@/lib/recurring-shifts'
+import { isMissingTableError, loadWorkspaceData, type Client, type Entry, type Job, type Payment } from '@/lib/workflow-repository'
+import { normalizeClientName } from '@/lib/clients'
+import { mergeWorkspaceBackup } from '@/lib/workspace-backup-service'
+import { createWorkspaceBackup, downloadWorkspaceBackup, parseWorkspaceBackup } from '@/lib/workspace-backup'
+import { getDueReminderCandidates, loadReminderPreferences } from '@/lib/reminders'
+import { getEntryWarnings } from '@/lib/entry-validation'
 
 const ReportView = lazy(() =>
   import('@/components/report/ReportView').then((module) => ({ default: module.ReportView })),
@@ -35,6 +46,7 @@ const getStoredTab = (): TabType => {
   return tabIds.includes(storedTab as TabType) ? (storedTab as TabType) : 'reg'
 }
 
+/** Full-screen loading state while authentication is resolved. */
 function AppLoading() {
   return (
     <main className="flex min-h-screen items-center justify-center bg-background text-foreground">
@@ -57,6 +69,7 @@ function AppLoading() {
   )
 }
 
+/** Recovery screen for unsupported paths, returning the user to the app root. */
 function AppNotFound() {
   return (
     <main className="flex min-h-screen items-center justify-center bg-background p-6 text-foreground">
@@ -73,72 +86,6 @@ function AppNotFound() {
   )
 }
 
-interface Job {
-  id: string
-  name: string
-  client: string
-  rate: number
-  overtimeEnabled: boolean
-  overtimeMultiplier: number
-  color: string
-  presets: Array<{ id: string; start: string; end: string }>
-}
-
-interface Entry {
-  id: string
-  jobId: string
-  date: string
-  start: string
-  end: string
-  minutes: number
-  rate: number
-  paid: boolean
-  paidAt: string | null
-  paymentMethod: string | null
-  paymentNote: string | null
-  breakMinutes: number
-  overtimeMinutes: number
-  overtimeRate: number
-  deletedAt: string | null
-  note: string
-}
-
-interface RemoteJob {
-  id: string
-  name: string
-  client: string | null
-  rate: number
-  overtime_enabled: boolean
-  overtime_multiplier: number
-  color: string | null
-}
-
-interface RemotePreset {
-  id: string
-  job_id: string
-  start_time: string
-  end_time: string
-}
-
-interface RemoteEntry {
-  id: string
-  job_id: string
-  date: string
-  start_time: string
-  end_time: string
-  minutes: number
-  rate: number
-  paid: boolean
-  paid_at: string | null
-  payment_method: string | null
-  payment_note: string | null
-  break_minutes: number
-  overtime_minutes: number
-  overtime_rate: number
-  deleted_at: string | null
-  note: string | null
-}
-
 const minutesBetween = (start: string, end: string) => {
   const [startHour, startMinute] = start.split(':').map(Number)
   const [endHour, endMinute] = end.split(':').map(Number)
@@ -149,6 +96,33 @@ const minutesBetween = (start: string, end: string) => {
 const isMissingColumnError = (message: string | undefined, column: string) =>
   Boolean(message?.includes(column) && (message.includes('schema cache') || message.includes('does not exist')))
 
+const mutationLabels: Record<string, string> = {
+  createJob: 'Creazione lavoro',
+  updateJob: 'Modifica lavoro',
+  deleteJob: 'Eliminazione lavoro',
+  addPreset: 'Aggiunta preset',
+  deletePreset: 'Rimozione preset',
+  addEntry: 'Registrazione ore',
+  updateEntry: 'Modifica registrazione',
+  deleteEntry: 'Spostamento nel cestino',
+  restoreEntry: 'Ripristino dal cestino',
+  permanentlyDeleteEntry: 'Eliminazione definitiva',
+  markEntriesPaid: 'Registrazione pagamento',
+  updatePayment: 'Modifica pagamento',
+  cancelPayment: 'Annullamento pagamento',
+  updateGoals: 'Aggiornamento obiettivi',
+  addRecurringShift: 'Aggiunta turno ricorrente',
+  deleteRecurringShift: 'Rimozione turno ricorrente',
+}
+
+const isPotentialConflict = (message?: string) =>
+  Boolean(message && /conflict|duplicate|already exists|concurrent|modified by another/i.test(message))
+
+/**
+ * Root application shell: resolves auth and routes the five main views, loads
+ * the authenticated workspace, and coordinates offline writes, retries,
+ * recurring shifts, onboarding, profile actions and cross-view navigation.
+ */
 export default function App() {
   const [session, setSession] = useState<Awaited<ReturnType<typeof supabase.auth.getSession>>['data']['session']>(null)
   const [authLoading, setAuthLoading] = useState(true)
@@ -157,18 +131,40 @@ export default function App() {
   const [currentTab, setCurrentTab] = useState<TabType>(getStoredTab)
   const [isOnline, setIsOnline] = useState(navigator.onLine)
   const [jobs, setJobs] = useState<Job[]>([])
+  const [clients, setClients] = useState<Client[]>([])
   const [entries, setEntries] = useState<Entry[]>([])
+  const [payments, setPayments] = useState<Payment[]>([])
+  const [entryWarning, setEntryWarning] = useState<string[] | null>(null)
+  const entryWarningResolver = useRef<((allow: boolean) => void) | null>(null)
   const [trashEntries, setTrashEntries] = useState<Entry[]>([])
+  const [recurringShifts, setRecurringShifts] = useState<RecurringShift[]>([])
   const [loading, setLoading] = useState(true)
   const [pendingSyncCount, setPendingSyncCount] = useState(0)
+  const [pendingSyncItems, setPendingSyncItems] = useState<MutationQueueItem[]>([])
+  const [pendingSyncError, setPendingSyncError] = useState<string | null>(null)
+  const [showSyncDetails, setShowSyncDetails] = useState(false)
   const [goals, setGoals] = useState<WorkGoals>(() => loadGoals())
+  const [workspaceUserId, setWorkspaceUserId] = useState<string | null>(null)
+  const [onboardingDismissedUserId, setOnboardingDismissedUserId] = useState<string | null>(null)
+  const sessionUserId = session?.user.id
+  const showOnboarding = Boolean(
+    sessionUserId
+    && !loading
+    && workspaceUserId === sessionUserId
+    && entries.length === 0
+    && (jobs.length === 0 || localStorage.getItem(`workflow-onboarding-started:${sessionUserId}`) === 'true')
+    && onboardingDismissedUserId !== sessionUserId
+    && localStorage.getItem(`workflow-onboarding-dismissed:${sessionUserId}`) !== 'true',
+  )
   const displayName = session?.user.user_metadata?.display_name
     || localStorage.getItem('workflow-display-name')
     || session?.user.email?.split('@')[0]
     || 'utente'
 
   const refreshPendingCount = async () => {
-    setPendingSyncCount(await pendingMutationsCount())
+    const items = await pendingMutations()
+    setPendingSyncItems(items)
+    setPendingSyncCount(items.length)
   }
 
   const updateDisplayName = async (nextName: string) => {
@@ -234,16 +230,6 @@ export default function App() {
     return () => listener.subscription.unsubscribe()
   }, [])
 
-  useEffect(() => {
-    void refreshPendingCount()
-    if (navigator.onLine) {
-      void syncPendingMutations().then((synced) => {
-        if (synced > 0) toast.success(`${synced} modifiche sincronizzate`)
-        void refreshPendingCount()
-      })
-    }
-  }, [])
-
   const changeTab = (tab: TabType) => {
     setCurrentTab(tab)
     localStorage.setItem('workflow-current-tab', tab)
@@ -256,11 +242,6 @@ export default function App() {
   useEffect(() => {
     const online = () => {
       setIsOnline(true)
-      void syncPendingMutations().then((synced) => {
-        if (synced > 0) toast.success(`${synced} modifiche sincronizzate`)
-        void refreshPendingCount()
-        void loadData()
-      })
     }
     const offline = () => setIsOnline(false)
     window.addEventListener('online', online)
@@ -293,178 +274,215 @@ export default function App() {
   const loadData = useCallback(async () => {
     if (!session) return
     setLoading(true)
-    if (!navigator.onLine) {
-      const [localJobs, localPresets, localEntries] = await Promise.all([
-        db.jobs.toArray(),
-        db.presets.toArray(),
-        db.entries.toArray(),
-      ])
-      setJobs(localJobs.map((job) => ({
-        id: job.id,
-        name: job.name,
-        client: job.client,
-        rate: job.rate,
-        overtimeEnabled: job.overtimeEnabled,
-        overtimeMultiplier: job.overtimeMultiplier,
-        color: job.color,
-        presets: localPresets.filter((preset) => preset.jobId === job.id).map((preset) => ({ id: preset.id, start: preset.startTime, end: preset.endTime })),
-      })))
-      const mappedLocalEntries = localEntries.map((entry) => ({
-        id: entry.id,
-        jobId: entry.jobId,
-        date: entry.date,
-        start: entry.startTime,
-        end: entry.endTime,
-        minutes: entry.minutes,
-        rate: entry.rate,
-        paid: entry.paid,
-        paidAt: entry.paidAt,
-        paymentMethod: entry.paymentMethod,
-        paymentNote: entry.paymentNote,
-        breakMinutes: entry.breakMinutes,
-        overtimeMinutes: entry.overtimeMinutes,
-        overtimeRate: entry.overtimeRate,
-        deletedAt: entry.deletedAt,
-        note: entry.note,
-      }))
-      setEntries(mappedLocalEntries.filter((entry) => !entry.deletedAt))
-      setTrashEntries(mappedLocalEntries.filter((entry) => entry.deletedAt))
-      setLoading(false)
-      return
-    }
-    const expiry = new Date()
-    expiry.setDate(expiry.getDate() - 30)
-    const cleanupResult = await supabase.from('entries').delete().lt('deleted_at', expiry.toISOString())
-    if (cleanupResult.error && !isMissingColumnError(cleanupResult.error.message, 'deleted_at')) {
-      toast.error(cleanupResult.error.message)
-    }
-    const [jobsWithOvertime, presetsResult, entriesWithFeatures, settingsResult] = await Promise.all([
-      supabase.from('jobs').select('id,name,client,rate,overtime_enabled,overtime_multiplier,color').order('name'),
-      supabase.from('presets').select('id,job_id,start_time,end_time'),
-      supabase.from('entries').select('id,job_id,date,start_time,end_time,minutes,rate,break_minutes,overtime_minutes,overtime_rate,paid,paid_at,payment_method,payment_note,deleted_at,note').order('date', { ascending: false }),
-      supabase.from('settings').select('monthly_hours_goal,monthly_earnings_goal,weekly_hours_goal,job_monthly_earnings_goals').maybeSingle(),
-    ])
-    let jobsData = (jobsWithOvertime.data ?? []) as RemoteJob[]
-    let jobsError = jobsWithOvertime.error
-    if (jobsWithOvertime.error?.message.includes('overtime_enabled')) {
-      const fallbackJobs = await supabase.from('jobs').select('id,name,client,rate,color').order('name')
-      jobsData = (fallbackJobs.data ?? []) as RemoteJob[]
-      jobsError = fallbackJobs.error
-    }
-    if (jobsError?.message.includes('color')) {
-      const fallbackJobs = await supabase.from('jobs').select('id,name,client,rate,overtime_enabled,overtime_multiplier').order('name')
-      jobsData = (fallbackJobs.data ?? []) as RemoteJob[]
-      jobsError = fallbackJobs.error
-    }
-    let entriesData = (entriesWithFeatures.data ?? []) as RemoteEntry[]
-    let entriesError = entriesWithFeatures.error
-    if (
-      isMissingColumnError(entriesWithFeatures.error?.message, 'break_minutes') ||
-      isMissingColumnError(entriesWithFeatures.error?.message, 'deleted_at') ||
-      isMissingColumnError(entriesWithFeatures.error?.message, 'paid_at') ||
-      isMissingColumnError(entriesWithFeatures.error?.message, 'payment_method') ||
-      isMissingColumnError(entriesWithFeatures.error?.message, 'payment_note') ||
-      isMissingColumnError(entriesWithFeatures.error?.message, 'note')
-    ) {
-      const fallbackEntries = await supabase.from('entries').select('id,job_id,date,start_time,end_time,minutes,rate,paid').order('date', { ascending: false })
-      entriesData = (fallbackEntries.data ?? []) as RemoteEntry[]
-      entriesError = fallbackEntries.error
-    }
-    const error = jobsError || presetsResult.error || entriesError
-    if (error) {
-      toast.error(error.message)
-      setLoading(false)
-      return
-    }
-    const remoteJobs = jobsData
-    const remotePresets = (presetsResult.data ?? []) as RemotePreset[]
-    if (settingsResult.data) {
-      const remoteGoals: WorkGoals = {
-        monthlyHours: Number(settingsResult.data.monthly_hours_goal ?? defaultGoals.monthlyHours),
-        monthlyEarnings: Number(settingsResult.data.monthly_earnings_goal ?? defaultGoals.monthlyEarnings),
-        weeklyHours: Number(settingsResult.data.weekly_hours_goal ?? defaultGoals.weeklyHours),
-        jobMonthlyEarnings: (settingsResult.data.job_monthly_earnings_goals as Record<string, number>) ?? {},
+    try {
+      const workspace = await loadWorkspaceData(session.user.id, navigator.onLine)
+      setClients(workspace.clients)
+      setJobs(workspace.jobs)
+      setEntries(workspace.entries)
+      setPayments(workspace.payments)
+      setTrashEntries(workspace.trashEntries)
+      setRecurringShifts(workspace.recurringShifts)
+      setWorkspaceUserId(session.user.id)
+      if (workspace.goals) {
+        setGoals(workspace.goals)
+        saveGoals(workspace.goals)
       }
-      setGoals(remoteGoals)
-      saveGoals(remoteGoals)
+      workspace.notices.forEach((notice) => {
+        if (notice.severity === 'info') toast.info(notice.message)
+        else toast.error(notice.message)
+      })
+      await refreshPendingCount()
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Impossibile caricare i dati')
+    } finally {
+      setLoading(false)
     }
-    setJobs(remoteJobs.map((job) => ({
-      id: job.id,
-      name: job.name,
-      client: job.client ?? '',
-      rate: Number(job.rate),
-      overtimeEnabled: job.overtime_enabled ?? false,
-      overtimeMultiplier: Number(job.overtime_multiplier ?? 1.5),
-      color: job.color ?? getDefaultJobColor(remoteJobs.indexOf(job)),
-      presets: remotePresets.filter((preset) => preset.job_id === job.id).map((preset) => ({ id: preset.id, start: preset.start_time.slice(0, 5), end: preset.end_time.slice(0, 5) })),
-    })))
-    const mappedEntries = entriesData.map((entry) => ({
-      id: entry.id, jobId: entry.job_id, date: entry.date, start: entry.start_time.slice(0, 5), end: entry.end_time.slice(0, 5),
-      minutes: entry.minutes, rate: Number(entry.rate), paid: entry.paid, paidAt: entry.paid_at ?? null, paymentMethod: entry.payment_method ?? null, paymentNote: entry.payment_note ?? null, breakMinutes: entry.break_minutes ?? 0,
-      overtimeMinutes: entry.overtime_minutes ?? 0, overtimeRate: Number(entry.overtime_rate ?? 0), deletedAt: entry.deleted_at, note: entry.note ?? '',
-    }))
-    setEntries(mappedEntries.filter((entry) => !entry.deletedAt))
-    setTrashEntries(mappedEntries.filter((entry) => entry.deletedAt))
-    await db.transaction('rw', db.jobs, db.presets, db.entries, async () => {
-      await db.jobs.clear()
-      await db.jobs.bulkPut(remoteJobs.map((job, index) => ({
-        id: job.id,
-        name: job.name,
-        client: job.client ?? '',
-        rate: Number(job.rate),
-        overtimeEnabled: job.overtime_enabled ?? false,
-        overtimeMultiplier: Number(job.overtime_multiplier ?? 1.5),
-        color: job.color ?? getDefaultJobColor(index),
-        synced: true,
-        updatedAt: new Date().toISOString(),
-      })))
-      await db.presets.clear()
-      await db.presets.bulkPut(remotePresets.map((preset) => ({
-        id: preset.id,
-        jobId: preset.job_id,
-        startTime: preset.start_time.slice(0, 5),
-        endTime: preset.end_time.slice(0, 5),
-        synced: true,
-      })))
-      await db.entries.clear()
-      await db.entries.bulkPut(mappedEntries.map((entry) => ({
-        id: entry.id,
-        jobId: entry.jobId,
-        date: entry.date,
-        startTime: entry.start,
-        endTime: entry.end,
-        minutes: entry.minutes,
-        rate: entry.rate,
-        paid: entry.paid,
-        paidAt: entry.paidAt,
-        paymentMethod: entry.paymentMethod,
-        paymentNote: entry.paymentNote,
-        breakMinutes: entry.breakMinutes,
-        overtimeMinutes: entry.overtimeMinutes,
-        overtimeRate: entry.overtimeRate,
-        deletedAt: entry.deletedAt,
-        note: entry.note,
-        synced: true,
-        updatedAt: new Date().toISOString(),
-      })))
-    })
-    await refreshPendingCount()
-    setLoading(false)
   }, [session])
 
   // Loading remote data is the synchronization boundary for the authenticated session.
+  // Loading data synchronizes component state with the authenticated workspace.
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void loadData() }, [loadData])
+
+  useEffect(() => {
+    let active = true
+    let retryTimer: number | undefined
+
+    const synchronizePending = async () => {
+      const result = await syncPendingMutations()
+      if (!active) return
+      setPendingSyncCount(result.pending)
+      setPendingSyncError(result.lastError)
+      setPendingSyncItems(await pendingMutations())
+      if (result.synced > 0) {
+        toast.success(`${result.synced} modifiche sincronizzate`)
+        await loadData()
+      }
+      if (result.pending > 0 && navigator.onLine) {
+        const delay = result.nextAttemptAt
+          ? Math.max(1000, Date.parse(result.nextAttemptAt) - Date.now())
+          : 30000
+        retryTimer = window.setTimeout(() => void synchronizePending(), delay)
+      }
+    }
+
+    const initialize = async () => {
+      await refreshPendingCount()
+      if (sessionUserId && navigator.onLine) await synchronizePending()
+    }
+
+    void initialize()
+    return () => {
+      active = false
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer)
+    }
+  }, [sessionUserId, isOnline, loadData])
+
+  useEffect(() => {
+    if (!sessionUserId) return
+
+    const checkReminders = () => {
+      const preferences = loadReminderPreferences(sessionUserId)
+      const candidates = getDueReminderCandidates(preferences, jobs, entries, recurringShifts, new Date())
+      candidates.forEach((candidate) => {
+        const key = `workflow-reminder-shown:${sessionUserId}:${candidate.id}`
+        if (localStorage.getItem(key) === 'true') return
+        localStorage.setItem(key, 'true')
+        toast.info(candidate.message)
+      })
+    }
+
+    checkReminders()
+    const interval = window.setInterval(checkReminders, 60000)
+    window.addEventListener('focus', checkReminders)
+    window.addEventListener('workflow-reminders-changed', checkReminders)
+    return () => {
+      window.clearInterval(interval)
+      window.removeEventListener('focus', checkReminders)
+      window.removeEventListener('workflow-reminders-changed', checkReminders)
+    }
+  }, [sessionUserId, jobs, entries, recurringShifts])
 
   const syncNow = async () => {
     if (!navigator.onLine) {
       toast.info('Torni online per sincronizzare le modifiche')
       return
     }
-    const synced = await syncPendingMutations()
+    const result = await syncPendingMutations({ force: true })
+    setPendingSyncCount(result.pending)
+    setPendingSyncError(result.lastError)
     await refreshPendingCount()
     await loadData()
-    if (synced > 0) toast.success(`${synced} modifiche sincronizzate`)
+    if (result.synced > 0) toast.success(`${result.synced} modifiche sincronizzate`)
+    if (result.lastError) toast.error(`Sincronizzazione non completata: ${result.lastError}`)
+  }
+
+  const dismissOnboarding = () => {
+    if (sessionUserId) localStorage.setItem(`workflow-onboarding-dismissed:${sessionUserId}`, 'true')
+    setOnboardingDismissedUserId(sessionUserId ?? null)
+  }
+
+  const exportBackup = () => {
+    const incompletePaymentHistory = payments.some((payment) => payment.allocations.length === 0 || payment.events.length === 0)
+      || entries.some((entry) => entry.amountPaid > 0 && !payments.some((payment) =>
+        payment.allocations.some((allocation) => allocation.entryId === entry.id),
+      ))
+    if (incompletePaymentHistory) {
+      toast.error('Cronologia pagamenti non completa su questo dispositivo. Riconnettiti e ricarica WorkFlow prima di esportare il backup.')
+      return
+    }
+    const backup = createWorkspaceBackup({ clients, jobs, entries, trashEntries, payments, recurringShifts, goals })
+    downloadWorkspaceBackup(backup)
+    toast.success('Backup WorkFlow esportato')
+  }
+
+  const importBackup = async (file: File) => {
+    if (!session) return
+    if (!navigator.onLine) {
+      toast.error('Per ripristinare il backup devi essere online.')
+      return
+    }
+    if (file.size > 20 * 1024 * 1024) {
+      toast.error('Il backup supera il limite di 20 MB.')
+      return
+    }
+    try {
+      const backup = parseWorkspaceBackup(JSON.parse(await file.text()))
+      const result = await mergeWorkspaceBackup(session.user.id, backup)
+      await loadData()
+      result.notices.forEach((notice) => toast.info(notice))
+      toast.success(
+        `Backup unito: ${result.clientsAdded} clienti, ${result.jobsAdded} lavori, ${result.rateVersionsAdded} tariffe storiche, ${result.entriesAdded} registrazioni e ${result.paymentsAdded} pagamenti aggiunti senza sovrascrivere i dati presenti.`,
+      )
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Impossibile importare il backup.')
+      await loadData()
+    }
+  }
+
+  const cacheRecurringShifts = (next: RecurringShift[]) => {
+    if (session) saveRecurringShifts(session.user.id, next)
+    setRecurringShifts(next)
+  }
+
+  const addRecurringShift = async (shift: Omit<RecurringShift, 'id'>) => {
+    if (!session) return
+    const nextShift: RecurringShift = { ...shift, id: crypto.randomUUID() }
+    const next = [...recurringShifts, nextShift]
+    const payload = {
+      id: nextShift.id,
+      user_id: session.user.id,
+      job_id: nextShift.jobId,
+      weekday: nextShift.weekday,
+      start_time: nextShift.start,
+      end_time: nextShift.end,
+      break_minutes: nextShift.breakMinutes,
+    }
+
+    if (!navigator.onLine) {
+      await queueMutation('addRecurringShift', payload)
+      cacheRecurringShifts(next)
+      await refreshPendingCount()
+      toast.success('Turno salvato offline')
+      return
+    }
+
+    const { error } = await supabase.from('recurring_shifts').upsert(payload, { onConflict: 'id' })
+    if (!error) {
+      cacheRecurringShifts(next)
+      toast.success('Turno ricorrente aggiunto')
+      return
+    }
+    if (isMissingTableError(error.message, 'recurring_shifts')) {
+      cacheRecurringShifts(next)
+      toast.error('Turno salvato su questo dispositivo. Esegui la migration Supabase per sincronizzarlo.')
+      return
+    }
+    toast.error(error.message)
+  }
+
+  const removeRecurringShift = async (id: string) => {
+    const next = recurringShifts.filter((shift) => shift.id !== id)
+    if (!navigator.onLine) {
+      await queueMutation('deleteRecurringShift', { id })
+      cacheRecurringShifts(next)
+      await refreshPendingCount()
+      toast.success('Turno rimosso offline')
+      return
+    }
+
+    const { error } = await supabase.from('recurring_shifts').delete().eq('id', id)
+    if (!error) {
+      cacheRecurringShifts(next)
+      toast.success('Turno ricorrente rimosso')
+      return
+    }
+    if (isMissingTableError(error.message, 'recurring_shifts')) {
+      cacheRecurringShifts(next)
+      toast.error('Turno rimosso da questo dispositivo. La sincronizzazione richiede la migration Supabase.')
+      return
+    }
+    toast.error(error.message)
   }
 
   if (authLoading) return <AppLoading />
@@ -477,48 +495,228 @@ export default function App() {
   if (isPasswordRecovery) return <AuthView recovery />
   if (!session) return <AuthView />
 
+  const saveClient = async (
+    details: { name: string; email: string; phone: string; billingAddress: string; taxId: string },
+    id?: string,
+  ) => {
+    const name = details.name.trim().replace(/\s+/g, ' ')
+    const normalizedName = normalizeClientName(name)
+    if (!name || !normalizedName) return
+    const duplicate = clients.find((client) => normalizeClientName(client.name) === normalizedName && client.id !== id)
+    if (duplicate) {
+      toast.error(`Esiste già il cliente “${duplicate.name}”. Selezionalo invece di duplicarlo.`)
+      return
+    }
+    const clientId = id && !id.startsWith('legacy:') ? id : crypto.randomUUID()
+    const clientData = {
+      id: clientId,
+      user_id: session.user.id,
+      name,
+      normalized_name: normalizedName,
+      email: details.email.trim(),
+      phone: details.phone.trim(),
+      billing_address: details.billingAddress.trim(),
+      tax_id: details.taxId.trim(),
+    }
+    if (!navigator.onLine) {
+      await db.clients.put({
+        id: clientId,
+        name,
+        email: clientData.email,
+        phone: clientData.phone,
+        billingAddress: clientData.billing_address,
+        taxId: clientData.tax_id,
+        synced: false,
+        updatedAt: new Date().toISOString(),
+      })
+      if (id) await db.jobs.where('clientId').equals(id).modify({ clientId, client: name, synced: false, updatedAt: new Date().toISOString() })
+      await queueMutation(id && !id.startsWith('legacy:') ? 'updateClient' : 'createClient', {
+        id: clientId,
+        ...(id && !id.startsWith('legacy:') ? { values: Object.fromEntries(Object.entries(clientData).filter(([key]) => key !== 'id' && key !== 'user_id')) } : clientData),
+      })
+      await loadData()
+      await refreshPendingCount()
+      toast.success(id ? 'Cliente aggiornato offline' : 'Cliente salvato offline')
+      return
+    }
+
+    const result = id && !id.startsWith('legacy:')
+      ? await supabase.from('clients').update({
+        name,
+        normalized_name: normalizedName,
+        email: clientData.email,
+        phone: clientData.phone,
+        billing_address: clientData.billing_address,
+        tax_id: clientData.tax_id,
+        updated_at: new Date().toISOString(),
+      }).eq('id', id)
+      : await supabase.from('clients').insert(clientData)
+    if (result.error) {
+      if (isMissingTableError(result.error.message, 'clients')) {
+        toast.error('Prima di gestire l’anagrafica, esegui supabase/migration-clients.sql nel SQL Editor.')
+      } else {
+        toast.error(result.error.message)
+      }
+      return
+    }
+    if (id && !id.startsWith('legacy:')) {
+      const { error: jobError } = await supabase.from('jobs').update({ client: name }).eq('client_id', id)
+      if (jobError) {
+        toast.error(`Cliente aggiornato, ma non è stato possibile aggiornare i lavori collegati: ${jobError.message}`)
+        return
+      }
+    }
+    toast.success(id ? 'Cliente aggiornato' : 'Cliente creato')
+    await loadData()
+  }
+
+  const resolveClientId = async (rawName: string): Promise<string | null | false> => {
+    const name = rawName.trim().replace(/\s+/g, ' ')
+    const normalizedName = normalizeClientName(name)
+    if (!normalizedName) return null
+    const existing = clients.find((client) => normalizeClientName(client.name) === normalizedName)
+    if (existing && !existing.id.startsWith('legacy:')) return existing.id
+    if (!navigator.onLine) {
+      const id = existing?.id.startsWith('legacy:') ? crypto.randomUUID() : existing?.id ?? crypto.randomUUID()
+      await db.clients.put({
+        id,
+        name,
+        email: existing?.email ?? '',
+        phone: existing?.phone ?? '',
+        billingAddress: existing?.billingAddress ?? '',
+        taxId: existing?.taxId ?? '',
+        synced: false,
+        updatedAt: new Date().toISOString(),
+      })
+      await queueMutation('createClient', {
+        id,
+        user_id: session.user.id,
+        name,
+        normalized_name: normalizedName,
+        email: existing?.email ?? '',
+        phone: existing?.phone ?? '',
+        billing_address: existing?.billingAddress ?? '',
+        tax_id: existing?.taxId ?? '',
+      })
+      return id
+    }
+    const id = crypto.randomUUID()
+    const { data, error } = await supabase.from('clients').insert({
+      id,
+      user_id: session.user.id,
+      name,
+      normalized_name: normalizedName,
+    }).select('id').single()
+    if (error) {
+      if (isMissingTableError(error.message, 'clients')) {
+        toast.error('Per collegare i lavori all’anagrafica, esegui supabase/migration-clients.sql nel SQL Editor.')
+        return null
+      }
+      toast.error(error.message)
+      return false
+    }
+    return data.id
+  }
+
+  const saveJobRate = async (
+    jobId: string,
+    rate: number,
+    overtimeEnabled: boolean,
+    overtimeMultiplier: number,
+    effectiveFrom: string,
+  ) => {
+    const payload = {
+      id: crypto.randomUUID(),
+      user_id: session.user.id,
+      job_id: jobId,
+      effective_from: effectiveFrom,
+      rate,
+      overtime_enabled: overtimeEnabled,
+      overtime_multiplier: overtimeMultiplier,
+    }
+    if (!navigator.onLine) {
+      const localJob = await db.jobs.get(jobId)
+      if (localJob) {
+        const history = (localJob.rateHistory ?? []).filter((version) => version.effectiveFrom !== effectiveFrom)
+        await db.jobs.update(jobId, {
+          rateHistory: [...history, {
+            id: payload.id,
+            effectiveFrom,
+            rate,
+            overtimeEnabled,
+            overtimeMultiplier,
+          }],
+        })
+      }
+      await queueMutation('upsertJobRate', payload)
+      return
+    }
+    const { error } = await supabase.from('job_rate_history').upsert(payload, { onConflict: 'job_id,effective_from' })
+    if (error) {
+      toast.error(isMissingTableError(error.message, 'job_rate_history')
+        ? 'Per conservare lo storico tariffe, esegui supabase/migration-job-rate-history.sql.'
+        : error.message)
+    }
+  }
+
   const createJob = async (name: string, client: string, rate: number, overtimeEnabled: boolean, overtimeMultiplier: number, color?: string) => {
     const jobColor = color || getDefaultJobColor(jobs.length)
+    const clientId = await resolveClientId(client)
+    if (clientId === false) return
+    const id = crypto.randomUUID()
     if (!navigator.onLine) {
-      const id = crypto.randomUUID()
       await db.jobs.put({
-        id, name, client, rate, overtimeEnabled, overtimeMultiplier,
+        id, name, client, clientId, rate, overtimeEnabled, overtimeMultiplier,
+        rateHistory: [{ id: crypto.randomUUID(), effectiveFrom: toIsoDate(new Date()), rate, overtimeEnabled, overtimeMultiplier }],
         color: jobColor, synced: false, updatedAt: new Date().toISOString(),
       })
-      await queueMutation('createJob', { id, user_id: session.user.id, name, client: client || null, rate, overtime_enabled: overtimeEnabled, overtime_multiplier: overtimeMultiplier, color: jobColor })
+      await queueMutation('createJob', { id, user_id: session.user.id, name, client: client || null, client_id: clientId, rate, overtime_enabled: overtimeEnabled, overtime_multiplier: overtimeMultiplier, color: jobColor })
+      await saveJobRate(id, rate, overtimeEnabled, overtimeMultiplier, toIsoDate(new Date()))
       await loadData()
       await refreshPendingCount()
       toast.success('Lavoro salvato offline')
       return
     }
-    let { error } = await supabase.from('jobs').insert({ user_id: session.user.id, name, client: client || null, rate, overtime_enabled: overtimeEnabled, overtime_multiplier: overtimeMultiplier, color: jobColor })
+    let { error } = await supabase.from('jobs').insert({ id, user_id: session.user.id, name, client: client || null, client_id: clientId, rate, overtime_enabled: overtimeEnabled, overtime_multiplier: overtimeMultiplier, color: jobColor })
     if (error?.message.includes('overtime_enabled')) {
-      const fallback = await supabase.from('jobs').insert({ user_id: session.user.id, name, client: client || null, rate })
+      const fallback = await supabase.from('jobs').insert({ id, user_id: session.user.id, name, client: client || null, client_id: clientId, rate })
       error = fallback.error
     }
     if (error) {
       toast.error(error.message)
       return
     }
+    await saveJobRate(id, rate, overtimeEnabled, overtimeMultiplier, toIsoDate(new Date()))
     toast.success('Lavoro creato!')
     await loadData()
   }
 
-  const updateJob = async (id: string, name: string, client: string, rate: number, overtimeEnabled: boolean, overtimeMultiplier: number, applyToEntries: boolean, color: string) => {
+  const updateJob = async (id: string, name: string, client: string, rate: number, overtimeEnabled: boolean, overtimeMultiplier: number, applyToEntries: boolean, color: string, effectiveFrom: string) => {
+    const clientId = await resolveClientId(client)
+    if (clientId === false) return
+    const originalJob = jobs.find((job) => job.id === id)
     if (!navigator.onLine) {
       const localJob = await db.jobs.get(id)
-      if (localJob) await db.jobs.put({ ...localJob, name, client, rate, overtimeEnabled, overtimeMultiplier, color, synced: false, updatedAt: new Date().toISOString() })
+      if (localJob) await db.jobs.put({ ...localJob, name, client, clientId, rate, overtimeEnabled, overtimeMultiplier, color, synced: false, updatedAt: new Date().toISOString() })
       if (applyToEntries) {
-        await db.entries.where('jobId').equals(id).modify((entry) => {
-          entry.rate = rate
-          entry.overtimeRate = overtimeEnabled ? rate * overtimeMultiplier : rate
-          entry.synced = false
-          entry.updatedAt = new Date().toISOString()
-        })
+        const pastBefore = toIsoDate(new Date())
+        const pastEntries = await db.entries.where('jobId').equals(id).filter((entry) => entry.date < pastBefore).toArray()
+        await db.entries.bulkUpdate(pastEntries.map((entry) => ({
+          key: entry.id,
+          changes: {
+            rate,
+            overtimeRate: overtimeEnabled ? rate * overtimeMultiplier : rate,
+            synced: false,
+            updatedAt: new Date().toISOString(),
+          },
+        })))
       }
-      await queueMutation('updateJob', { id, values: { name, client: client || null, rate, overtime_enabled: overtimeEnabled, overtime_multiplier: overtimeMultiplier, color } })
+      await queueMutation('updateJob', { id, values: { name, client: client || null, client_id: clientId, rate, overtime_enabled: overtimeEnabled, overtime_multiplier: overtimeMultiplier, color } })
       if (applyToEntries) {
-        await queueMutation('updateEntry', { id: '__apply_job_entries__', values: { rate, overtime_rate: overtimeEnabled ? rate * overtimeMultiplier : rate }, jobId: id, applyToJobEntries: true })
+        await queueMutation('updateEntry', { id: '__apply_job_entries__', values: { rate, overtime_rate: overtimeEnabled ? rate * overtimeMultiplier : rate }, jobId: id, applyToJobEntries: true, dateBefore: toIsoDate(new Date()) })
+      }
+      if (originalJob && (originalJob.rate !== rate || originalJob.overtimeEnabled !== overtimeEnabled || originalJob.overtimeMultiplier !== overtimeMultiplier)) {
+        await saveJobRate(id, rate, overtimeEnabled, overtimeMultiplier, effectiveFrom)
       }
       await loadData()
       await refreshPendingCount()
@@ -528,6 +726,7 @@ export default function App() {
     const { error } = await supabase.from('jobs').update({
       name,
       client: client || null,
+      client_id: clientId,
       rate,
       overtime_enabled: overtimeEnabled,
       overtime_multiplier: overtimeMultiplier,
@@ -541,11 +740,14 @@ export default function App() {
       const { error: entriesError } = await supabase.from('entries').update({
         rate,
         overtime_rate: overtimeEnabled ? rate * overtimeMultiplier : rate,
-      }).eq('job_id', id)
+      }).eq('job_id', id).lt('date', toIsoDate(new Date()))
       if (entriesError) {
         toast.error(entriesError.message)
         return
       }
+    }
+    if (originalJob && (originalJob.rate !== rate || originalJob.overtimeEnabled !== overtimeEnabled || originalJob.overtimeMultiplier !== overtimeMultiplier)) {
+      await saveJobRate(id, rate, overtimeEnabled, overtimeMultiplier, effectiveFrom)
     }
     toast.success(applyToEntries ? 'Lavoro e registrazioni aggiornati' : 'Lavoro aggiornato')
     await loadData()
@@ -605,32 +807,44 @@ export default function App() {
   }
 
   const addEntry = async (jobId: string, date: string, start: string, end: string, breakMinutes: number, overtimeMinutes: number, note: string = '') => {
+    const warnings = getEntryWarnings({ jobId, date, start, end }, entries)
+    if (warnings.length > 0) {
+      const allowed = await new Promise<boolean>((resolve) => {
+        entryWarningResolver.current?.(false)
+        entryWarningResolver.current = resolve
+        setEntryWarning(warnings)
+      })
+      if (!allowed) return false
+    }
     const job = jobs.find((item) => item.id === jobId)
-    const overtimeRate = job?.overtimeEnabled ? (job.rate * job.overtimeMultiplier) : job?.rate ?? 0
+    const rate = job ? rateForDate(job.rateHistory, job.rate, date) : 0
+    const overtimeRate = job
+      ? overtimeRateForDate(job.rateHistory, job, date)
+      : 0
     if (!navigator.onLine) {
       const id = crypto.randomUUID()
       const minutes = Math.max(0, minutesBetween(start, end) - breakMinutes - overtimeMinutes)
       await db.entries.put({
-        id, jobId, date, startTime: start, endTime: end, minutes, rate: job?.rate ?? 0,
-        paid: false, paidAt: null, paymentMethod: null, paymentNote: null,
+        id, jobId, date, startTime: start, endTime: end, minutes, rate,
+        paid: false, amountPaid: 0, paidAt: null, paymentMethod: null, paymentNote: null,
         breakMinutes, overtimeMinutes, overtimeRate, deletedAt: null, synced: false,
         note: note.trim(),
         updatedAt: new Date().toISOString(),
       })
       await queueMutation('addEntry', {
         id, user_id: session.user.id, job_id: jobId, date, start_time: start, end_time: end,
-        minutes, rate: job?.rate ?? 0, break_minutes: breakMinutes, overtime_minutes: overtimeMinutes,
+        minutes, rate, break_minutes: breakMinutes, overtime_minutes: overtimeMinutes,
         overtime_rate: overtimeRate, paid: false,
         note: note.trim(),
       })
       await loadData()
       await refreshPendingCount()
       toast.success('Registrazione salvata offline')
-      return
+      return true
     }
     let { error } = await supabase.from('entries').insert({
       user_id: session.user.id, job_id: jobId, date, start_time: start, end_time: end,
-      minutes: Math.max(0, minutesBetween(start, end) - breakMinutes - overtimeMinutes), rate: job?.rate ?? 0,
+      minutes: Math.max(0, minutesBetween(start, end) - breakMinutes - overtimeMinutes), rate,
       break_minutes: breakMinutes, overtime_minutes: overtimeMinutes, overtime_rate: overtimeRate, paid: false,
       note: note.trim(),
     })
@@ -643,21 +857,33 @@ export default function App() {
     }
     if (error) {
       toast.error(error.message)
-      return
+      return false
     }
     toast.success('Ore registrate')
     await loadData()
+    return true
   }
 
   const updateEntry = async (id: string, jobId: string, date: string, start: string, end: string, breakMinutes: number, overtimeMinutes: number, note: string = '') => {
+    const warnings = getEntryWarnings({ id, jobId, date, start, end }, entries)
+    if (warnings.length > 0) {
+      const allowed = await new Promise<boolean>((resolve) => {
+        entryWarningResolver.current?.(false)
+        entryWarningResolver.current = resolve
+        setEntryWarning(warnings)
+      })
+      if (!allowed) return false
+    }
     const job = jobs.find((item) => item.id === jobId)
+    const rate = job ? rateForDate(job.rateHistory, job.rate, date) : 0
+    const overtimeRate = job ? overtimeRateForDate(job.rateHistory, job, date) : 0
     if (!navigator.onLine) {
       const localEntry = await db.entries.get(id)
       if (localEntry) await db.entries.put({
         ...localEntry, jobId, date, startTime: start, endTime: end,
         minutes: Math.max(0, minutesBetween(start, end) - breakMinutes - overtimeMinutes),
-        rate: job?.rate ?? 0, breakMinutes, overtimeMinutes,
-        overtimeRate: job?.overtimeEnabled ? job.rate * job.overtimeMultiplier : job?.rate ?? 0,
+        rate, breakMinutes, overtimeMinutes,
+        overtimeRate,
         note: note.trim(),
         synced: false, updatedAt: new Date().toISOString(),
       })
@@ -666,37 +892,38 @@ export default function App() {
         values: {
           job_id: jobId, date, start_time: start, end_time: end,
           minutes: Math.max(0, minutesBetween(start, end) - breakMinutes - overtimeMinutes),
-          rate: job?.rate ?? 0, break_minutes: breakMinutes, overtime_minutes: overtimeMinutes,
-          overtime_rate: job?.overtimeEnabled ? job.rate * job.overtimeMultiplier : job?.rate ?? 0,
+          rate, break_minutes: breakMinutes, overtime_minutes: overtimeMinutes,
+          overtime_rate: overtimeRate,
           note: note.trim(),
         },
       })
       await loadData()
       await refreshPendingCount()
       toast.success('Registrazione aggiornata offline')
-      return
+      return true
     }
     let { error } = await supabase.from('entries').update({
       job_id: jobId, date, start_time: start, end_time: end,
       minutes: Math.max(0, minutesBetween(start, end) - breakMinutes - overtimeMinutes),
-      rate: job?.rate ?? 0, break_minutes: breakMinutes, overtime_minutes: overtimeMinutes,
-      overtime_rate: job?.overtimeEnabled ? job.rate * job.overtimeMultiplier : job?.rate ?? 0,
+      rate, break_minutes: breakMinutes, overtime_minutes: overtimeMinutes,
+      overtime_rate: overtimeRate,
       note: note.trim(),
     }).eq('id', id)
     if (error?.message.includes('break_minutes') || error?.message.includes('note')) {
       const fallback = await supabase.from('entries').update({
         job_id: jobId, date, start_time: start, end_time: end,
         minutes: Math.max(0, minutesBetween(start, end) - breakMinutes - overtimeMinutes),
-        rate: job?.rate ?? 0,
+        rate,
       }).eq('id', id)
       error = fallback.error
     }
     if (error) {
       toast.error(error.message)
-      return
+      return false
     }
     toast.success('Registrazione aggiornata')
     await loadData()
+    return true
   }
 
   const deleteEntry = async (id: string) => {
@@ -758,40 +985,71 @@ export default function App() {
   }
 
   const markEntriesPaid = async (ids: string[], paidDate: string, paymentMethod: string | null, paymentNote: string | null) => {
-    const uniqueIds = [...new Set(ids)].filter(Boolean)
-    if (uniqueIds.length === 0) return
-    if (!navigator.onLine) {
-      const paidAt = new Date(`${paidDate}T12:00:00`).toISOString()
-      await db.entries.bulkUpdate(uniqueIds.map((id) => ({
-        key: id,
-        changes: { paid: true, paidAt, paymentMethod, paymentNote, synced: false, updatedAt: new Date().toISOString() },
-      })))
-      await queueMutation('markEntriesPaid', {
-        ids: uniqueIds,
-        values: { paid: true, paid_at: paidAt, payment_method: paymentMethod, payment_note: paymentNote },
-      })
-      await loadData()
-      await refreshPendingCount()
-      toast.success('Pagamento salvato offline')
-      return
-    }
-
-    const { error } = await supabase
-      .from('entries')
-      .update({ paid: true, paid_at: new Date(`${paidDate}T12:00:00`).toISOString(), payment_method: paymentMethod, payment_note: paymentNote })
-      .in('id', uniqueIds)
-
-    if (error) {
-      if (isMissingColumnError(error.message, 'paid_at') || isMissingColumnError(error.message, 'payment_method') || isMissingColumnError(error.message, 'payment_note')) {
-        toast.error('Dettagli pagamento non disponibili: esegui supabase/migration-payment-details.sql nel SQL Editor di Supabase.')
-        return
+    const selected = entries.filter((entry) => ids.includes(entry.id) && !entry.deletedAt)
+    const byJob = new Map<string, Entry[]>()
+    selected.forEach((entry) => byJob.set(entry.jobId, [...(byJob.get(entry.jobId) ?? []), entry]))
+    let allSaved = true
+    for (const [jobId, items] of byJob) {
+      const amount = items.reduce((sum, entry) => {
+        const gross = Math.round(((entry.minutes / 60) * entry.rate + (entry.overtimeMinutes / 60) * (entry.overtimeRate || entry.rate)) * 100) / 100
+        return sum + Math.max(0, gross - (entry.amountPaid ?? 0))
+      }, 0)
+      if (amount > 0 && !await recordPayment(jobId, amount, paidDate, paymentMethod, paymentNote, items.map((entry) => entry.id))) {
+        allSaved = false
       }
-      toast.error(error.message)
-      return
     }
+    return allSaved
+  }
 
-    toast.success(`${uniqueIds.length} ${uniqueIds.length === 1 ? 'registrazione segnata' : 'registrazioni segnate'} come pagate`)
+  const recordPayment = async (
+    jobId: string,
+    amount: number,
+    paidDate: string,
+    paymentMethod: string | null,
+    paymentNote: string | null,
+    entryIds: string[] | null = null,
+  ) => {
+    if (!navigator.onLine) {
+      toast.error('Per registrare un pagamento serve una connessione internet. Il registro delle ore resta disponibile offline.')
+      return false
+    }
+    if (!Number.isFinite(amount) || amount <= 0) {
+      toast.error('Inserisci un importo maggiore di zero.')
+      return false
+    }
+    const { error } = await supabase.rpc('record_job_payment', {
+      p_payment_id: crypto.randomUUID(),
+      p_job_id: jobId,
+      p_amount: Math.round(amount * 100) / 100,
+      p_paid_at: paidDate,
+      p_payment_method: paymentMethod,
+      p_payment_note: paymentNote,
+      p_entry_ids: entryIds,
+    })
+    if (error) {
+      toast.error(isMissingTableError(error.message, 'payment_transactions') || error.message.includes('record_job_payment')
+        ? 'Per registrare pagamenti parziali, esegui supabase/migration-partial-payments.sql nel SQL Editor.'
+        : error.message)
+      return false
+    }
+    toast.success('Pagamento registrato e ripartito sulle ore più vecchie')
     await loadData()
+    return true
+  }
+
+  const cancelPaymentTransaction = async (id: string) => {
+    if (!navigator.onLine) {
+      toast.error('Per annullare un pagamento serve una connessione internet.')
+      return false
+    }
+    const { error } = await supabase.rpc('cancel_job_payment', { p_payment_id: id })
+    if (error) {
+      toast.error(error.message)
+      return false
+    }
+    toast.success('Pagamento annullato; l’operazione resta nella cronologia')
+    await loadData()
+    return true
   }
 
   const updatePayment = async (id: string, paidDate: string, paymentMethod: string | null, paymentNote: string | null) => {
@@ -838,6 +1096,13 @@ export default function App() {
     await loadData()
   }
 
+  const resolveEntryWarning = (allow: boolean) => {
+    const resolve = entryWarningResolver.current
+    entryWarningResolver.current = null
+    setEntryWarning(null)
+    resolve?.(allow)
+  }
+
   return (
     <div className="flex min-h-screen flex-col justify-between bg-background text-foreground">
       <Toaster position="top-center" richColors />
@@ -849,7 +1114,7 @@ export default function App() {
               {isOnline ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}{isOnline ? 'Online' : 'Offline'}
             </span>
             {pendingSyncCount > 0 && (
-              <button type="button" onClick={() => void syncNow()} className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-500 transition-colors hover:bg-amber-500/25" title="Sincronizza modifiche ora">
+              <button type="button" onClick={() => setShowSyncDetails((open) => !open)} aria-expanded={showSyncDetails} className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-500 transition-colors hover:bg-amber-500/25" title={pendingSyncError ? `Ultimo errore: ${pendingSyncError}` : 'Mostra le modifiche in attesa'} aria-label={`${pendingSyncCount} modifiche da sincronizzare`}>
                 {pendingSyncCount} da sincronizzare
               </button>
             )}
@@ -872,8 +1137,55 @@ export default function App() {
             </button>
           </div>
         </div>
+        {showSyncDetails && pendingSyncCount > 0 && (
+          <section aria-label="Stato sincronizzazione" className="absolute left-1/2 top-full z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 rounded-b-2xl border border-t-0 border-border bg-card p-4 shadow-xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold">Modifiche da sincronizzare</h2>
+                <p className="mt-1 text-xs leading-relaxed text-muted-foreground">Le operazioni restano salvate sul dispositivo. Gli errori e i possibili conflitti sono mostrati qui.</p>
+              </div>
+              <button type="button" onClick={() => setShowSyncDetails(false)} className="rounded-full px-2 py-1 text-xs text-muted-foreground hover:bg-muted" aria-label="Chiudi stato sincronizzazione">Chiudi</button>
+            </div>
+            <ul className="mt-3 max-h-56 space-y-2 overflow-y-auto">
+              {pendingSyncItems.map((item) => {
+                const conflict = isPotentialConflict(item.lastError)
+                return (
+                  <li key={item.id} className="rounded-xl border border-border/70 bg-background/60 p-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="text-xs font-semibold">{mutationLabels[item.operation] ?? item.operation}</p>
+                      <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${conflict ? 'bg-destructive/10 text-destructive' : item.lastError ? 'bg-amber-500/10 text-amber-600' : 'bg-muted text-muted-foreground'}`}>
+                        {conflict ? 'Possibile conflitto' : item.lastError ? 'Da riprovare' : 'In attesa'}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[11px] text-muted-foreground">In coda {new Date(item.createdAt).toLocaleString('it-IT')} · tentativi: {item.attempts}</p>
+                    {item.lastError && <p className="mt-1 break-words text-xs text-destructive">{item.lastError}</p>}
+                    {item.nextAttemptAt && !conflict && <p className="mt-1 text-[11px] text-muted-foreground">Prossimo tentativo: {new Date(item.nextAttemptAt).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })}</p>}
+                  </li>
+                )
+              })}
+            </ul>
+            <button type="button" onClick={() => void syncNow()} disabled={!isOnline} className="mt-3 min-h-11 w-full rounded-xl bg-primary px-4 text-sm font-bold text-primary-foreground disabled:opacity-50">
+              Riprova sincronizzazione
+            </button>
+          </section>
+        )}
       </header>
       <main className="mx-auto w-full max-w-md flex-1 p-4">
+        {!loading && showOnboarding && (
+          <OnboardingGuide
+            hasJobs={jobs.length > 0}
+            hasEntries={entries.length > 0}
+            onCreateJob={() => {
+              if (sessionUserId) localStorage.setItem(`workflow-onboarding-started:${sessionUserId}`, 'true')
+              changeTab('jobs')
+            }}
+            onLogHours={() => {
+              if (sessionUserId) localStorage.setItem(`workflow-onboarding-started:${sessionUserId}`, 'true')
+              changeTab('reg')
+            }}
+            onDismiss={dismissOnboarding}
+          />
+        )}
         {loading ? (
           <div className="flex min-h-48 items-center justify-center" role="status" aria-label="Caricamento dati">
             <div className="flex items-center gap-2">
@@ -897,6 +1209,7 @@ export default function App() {
                 jobs={jobs}
                 entries={entries}
                 trashEntries={trashEntries}
+                recurringShifts={recurringShifts}
                 goals={goals}
                 onAddEntry={addEntry}
                 onUpdateEntry={updateEntry}
@@ -904,6 +1217,8 @@ export default function App() {
                 onRestoreEntry={restoreEntry}
                 onPermanentlyDeleteEntry={permanentlyDeleteEntry}
                 onCreateJob={createJob}
+                onAddRecurringShift={addRecurringShift}
+                onRemoveRecurringShift={removeRecurringShift}
                 onOpenClientPayments={(client) => {
                   localStorage.setItem('workflow-payments-client', client)
                   changeTab('payments')
@@ -924,12 +1239,44 @@ export default function App() {
                 }}
               />
             )}
-            {currentTab === 'payments' && <PaymentsView jobs={jobs} entries={entries} onMarkEntriesPaid={markEntriesPaid} onUpdatePayment={updatePayment} onCancelPayment={cancelPayment} />}
-            {currentTab === 'jobs' && <JobsView jobs={jobs} onCreateJob={createJob} onUpdateJob={updateJob} onDeleteJob={deleteJob} onAddPreset={addPreset} onDeletePreset={deletePreset} />}
-            {currentTab === 'profile' && <ProfileView email={session.user.email ?? 'utente'} displayName={displayName} theme={theme} jobsCount={jobs.length} entriesCount={entries.length} onThemeChange={setTheme} onSignOut={() => void supabase.auth.signOut()} onDisplayNameChange={updateDisplayName} onPasswordChange={updatePassword} goals={goals} jobs={jobs.map((job) => ({ id: job.id, name: job.name, client: job.client }))} allJobs={jobs} allEntries={entries} onGoalsChange={updateGoals} />}
+            {currentTab === 'payments' && <PaymentsView
+              jobs={jobs}
+              entries={entries}
+              payments={payments}
+              onMarkEntriesPaid={markEntriesPaid}
+              onRecordPartialPayment={(jobId, amount, paidDate, method, note) => recordPayment(jobId, amount, paidDate, method, note)}
+              onCancelPaymentTransaction={cancelPaymentTransaction}
+              onUpdatePayment={updatePayment}
+              onCancelPayment={cancelPayment}
+            />}
+            {currentTab === 'jobs' && <JobsView jobs={jobs} clients={clients} onCreateJob={createJob} onUpdateJob={updateJob} onDeleteJob={deleteJob} onAddPreset={addPreset} onDeletePreset={deletePreset} onCreateClient={(details) => saveClient(details)} onUpdateClient={(id, details) => saveClient(details, id)} />}
+            {currentTab === 'profile' && <ProfileView key={session.user.id} userId={session.user.id} email={session.user.email ?? 'utente'} displayName={displayName} theme={theme} jobsCount={jobs.length} entriesCount={entries.length} onThemeChange={setTheme} onSignOut={() => void supabase.auth.signOut()} onDisplayNameChange={updateDisplayName} onPasswordChange={updatePassword} goals={goals} jobs={jobs.map((job) => ({ id: job.id, name: job.name, client: job.client }))} allJobs={jobs} allEntries={entries} onGoalsChange={updateGoals} onExportBackup={exportBackup} onImportBackup={importBackup} />}
           </Suspense>
         </div>}
       </main>
+      {entryWarning && (
+        <div className="fixed inset-0 z-[100] flex items-end justify-center bg-black/45 p-4 backdrop-blur-sm sm:items-center" role="presentation">
+          <section
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="entry-warning-title"
+            className="view-enter w-full max-w-sm rounded-[24px] border border-border/70 bg-card p-5 shadow-2xl"
+          >
+            <div className="mx-auto mb-4 h-1.5 w-10 rounded-full bg-muted sm:hidden" />
+            <h2 id="entry-warning-title" className="text-lg font-bold">Controlla questa registrazione</h2>
+            <p className="mt-1 text-xs text-muted-foreground">Abbiamo trovato possibili incongruenze. Verifica prima di continuare.</p>
+            <ul className="mt-3 space-y-2">
+              {entryWarning.map((warning) => (
+                <li key={warning} className="rounded-xl bg-amber-500/10 px-3 py-2 text-sm text-amber-800 dark:text-amber-200">{warning}</li>
+              ))}
+            </ul>
+            <div className="mt-5 grid grid-cols-2 gap-2">
+              <button type="button" onClick={() => resolveEntryWarning(false)} className="min-h-11 rounded-xl border border-border bg-background px-3 text-sm font-semibold">Rivedi</button>
+              <button type="button" onClick={() => resolveEntryWarning(true)} className="min-h-11 rounded-xl bg-primary px-3 text-sm font-bold text-primary-foreground">Salva comunque</button>
+            </div>
+          </section>
+        </div>
+      )}
       <BottomNav currentTab={currentTab} onTabChange={changeTab} />
     </div>
   )

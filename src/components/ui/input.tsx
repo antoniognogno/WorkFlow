@@ -1,3 +1,4 @@
+/** Provides a consistently styled shared text and form input component. */
 import type { InputHTMLAttributes } from 'react'
 import { cn } from '@/lib/utils'
 

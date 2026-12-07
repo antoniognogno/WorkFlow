@@ -1,14 +1,16 @@
+/** Provides account settings, data backup and restore, goals and reminder preferences. */
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { useState } from 'react'
-import { UserRound, LogOut, Mail, Heart, BriefcaseBusiness, ClipboardList, ShieldCheck, Pencil, Check, Eye, EyeOff, KeyRound, ArrowLeft, ChevronRight, Target, RefreshCw, MessageSquareText } from 'lucide-react'
+import { useRef, useState } from 'react'
+import { UserRound, LogOut, Mail, Heart, BriefcaseBusiness, ClipboardList, ShieldCheck, Pencil, Check, Eye, EyeOff, KeyRound, ArrowLeft, ChevronRight, Target, RefreshCw, MessageSquareText, Download, FileUp, Bell } from 'lucide-react'
 import type { Theme } from '@/App'
 import { Select } from '@/components/ui/select'
 import { formatCurrency } from '@/lib/utils'
 import type { WorkGoals } from '@/lib/goals'
 import { PwaUpdatesView } from '@/components/pwa/PwaUpdateBanner'
 import { MessageView } from '@/components/message/MessageView'
+import { defaultReminderPreferences, loadReminderPreferences, saveReminderPreferences, type ReminderPreferences } from '@/lib/reminders'
 
 interface GoalJob {
   id: string
@@ -33,6 +35,7 @@ interface ProfileJob extends GoalJob {
 }
 
 interface ProfileViewProps {
+  userId: string
   email: string
   displayName: string
   theme: Theme
@@ -45,11 +48,19 @@ interface ProfileViewProps {
   allJobs?: ProfileJob[]
   allEntries?: ProfileEntry[]
   onGoalsChange: (goals: WorkGoals) => Promise<void>
+  onExportBackup: () => void
+  onImportBackup: (file: File) => Promise<void>
   jobsCount: number
   entriesCount: number
 }
 
-export function ProfileView({ email, displayName, theme, onThemeChange, onSignOut, onDisplayNameChange, onPasswordChange, goals, jobs, allJobs = [], allEntries = [], onGoalsChange, jobsCount, entriesCount }: ProfileViewProps) {
+/**
+ * Account and preferences page for profile name, theme, password, goals,
+ * message formatting, configurable in-app reminders, JSON backup/restore,
+ * PWA updates and sign-out. Account changes use callbacks; presentation state
+ * stays local to this view.
+ */
+export function ProfileView({ userId, email, displayName, theme, onThemeChange, onSignOut, onDisplayNameChange, onPasswordChange, goals, jobs, allJobs = [], allEntries = [], onGoalsChange, onExportBackup, onImportBackup, jobsCount, entriesCount }: ProfileViewProps) {
   const [name, setName] = useState(displayName)
   const [editingName, setEditingName] = useState(false)
   const [savingName, setSavingName] = useState(false)
@@ -63,6 +74,29 @@ export function ProfileView({ email, displayName, theme, onThemeChange, onSignOu
   const [updatesView, setUpdatesView] = useState(false)
   const [goalDraft, setGoalDraft] = useState<WorkGoals>(goals)
   const [savingGoals, setSavingGoals] = useState(false)
+  const [backupBusy, setBackupBusy] = useState(false)
+  const [remindersView, setRemindersView] = useState(false)
+  const [reminderPreferences, setReminderPreferences] = useState<ReminderPreferences>(
+    () => loadReminderPreferences(userId),
+  )
+  const backupInputRef = useRef<HTMLInputElement>(null)
+
+  const updateReminderPreferences = (next: ReminderPreferences) => {
+    setReminderPreferences(next)
+    saveReminderPreferences(userId, next)
+    window.dispatchEvent(new Event('workflow-reminders-changed'))
+  }
+
+  const importBackup = async (file: File | undefined) => {
+    if (!file) return
+    setBackupBusy(true)
+    try {
+      await onImportBackup(file)
+    } finally {
+      setBackupBusy(false)
+      if (backupInputRef.current) backupInputRef.current.value = ''
+    }
+  }
 
   const saveName = async () => {
     const nextName = name.trim()
@@ -184,6 +218,82 @@ export function ProfileView({ email, displayName, theme, onThemeChange, onSignOu
     )
   }
 
+  if (remindersView) {
+    return (
+      <div className="view-enter space-y-4 pb-24">
+        <button type="button" onClick={() => setRemindersView(false)} className="flex items-center gap-2 text-sm font-semibold text-muted-foreground transition-colors hover:text-foreground">
+          <ArrowLeft className="h-4 w-4" /> Profilo
+        </button>
+        <div>
+          <p className="text-sm text-muted-foreground">Personalizzazione</p>
+          <h2 className="text-2xl font-black">Promemoria</h2>
+        </div>
+        <Card>
+          <CardContent className="space-y-4 p-5">
+            <p className="text-xs leading-relaxed text-muted-foreground">I promemoria vengono mostrati dentro WorkFlow mentre l’app è aperta. Non inviamo notifiche se l’app è chiusa.</p>
+            <label className="flex items-start gap-3 rounded-xl border border-border p-3">
+              <input
+                type="checkbox"
+                checked={reminderPreferences.shiftsEnabled}
+                onChange={(event) => updateReminderPreferences({ ...reminderPreferences, shiftsEnabled: event.target.checked })}
+                className="mt-1"
+              />
+              <span className="flex-1">
+                <span className="block text-sm font-semibold">Ricorda i turni ricorrenti</span>
+                <span className="mt-0.5 block text-xs text-muted-foreground">Avvisa prima dell’inizio del turno.</span>
+              </span>
+            </label>
+            <label className="block text-xs font-semibold text-muted-foreground">
+              Anticipo
+              <Select
+                value={String(reminderPreferences.shiftMinutesBefore)}
+                onChange={(value) => updateReminderPreferences({
+                  ...reminderPreferences,
+                  shiftMinutesBefore: Number(value) as ReminderPreferences['shiftMinutesBefore'],
+                })}
+                options={[{ value: '15', label: '15 minuti' }, { value: '30', label: '30 minuti' }, { value: '60', label: '1 ora' }]}
+                disabled={!reminderPreferences.shiftsEnabled}
+                className="mt-2"
+              />
+            </label>
+            <label className="flex items-start gap-3 rounded-xl border border-border p-3">
+              <input
+                type="checkbox"
+                checked={reminderPreferences.unpaidEnabled}
+                onChange={(event) => updateReminderPreferences({ ...reminderPreferences, unpaidEnabled: event.target.checked })}
+                className="mt-1"
+              />
+              <span className="flex-1">
+                <span className="block text-sm font-semibold">Ricorda i pagamenti in sospeso</span>
+                <span className="mt-0.5 block text-xs text-muted-foreground">Al primo accesso utile, mostra un riepilogo giornaliero.</span>
+              </span>
+            </label>
+            <label className="block text-xs font-semibold text-muted-foreground">
+              Dopo quanti giorni
+              <Select
+                value={String(reminderPreferences.unpaidAfterDays)}
+                onChange={(value) => updateReminderPreferences({
+                  ...reminderPreferences,
+                  unpaidAfterDays: Number(value) as ReminderPreferences['unpaidAfterDays'],
+                })}
+                options={[{ value: '7', label: '7 giorni' }, { value: '14', label: '14 giorni' }, { value: '30', label: '30 giorni' }]}
+                disabled={!reminderPreferences.unpaidEnabled}
+                className="mt-2"
+              />
+            </label>
+            <Button
+              variant="outline"
+              className="w-full"
+              onClick={() => updateReminderPreferences(defaultReminderPreferences)}
+            >
+              Ripristina impostazioni predefinite
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+    )
+  }
+
   if (goalsView) {
     return (
       <div className="view-enter space-y-4 pb-24">
@@ -301,6 +411,36 @@ export function ProfileView({ email, displayName, theme, onThemeChange, onSignOu
             <span className="flex-1"><span className="block text-sm font-semibold">Formato messaggi</span><span className="block text-xs text-muted-foreground">Personalizza righe e totali dei report</span></span>
             <ChevronRight className="h-4 w-4 text-muted-foreground" />
           </button>
+          <button type="button" onClick={() => setRemindersView(true)} className="flex w-full items-center gap-3 rounded-2xl border border-border/80 bg-background/50 p-3 text-left transition-colors hover:border-primary/40 hover:bg-surface-raised">
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-primary/10 text-primary"><Bell className="h-4 w-4" /></span>
+            <span className="flex-1"><span className="block text-sm font-semibold">Promemoria</span><span className="block text-xs text-muted-foreground">Turni e pagamenti mentre l’app è aperta</span></span>
+            <ChevronRight className="h-4 w-4 text-muted-foreground" />
+          </button>
+          <div className="rounded-2xl border border-border/80 bg-background/50 p-3">
+            <div className="flex items-start gap-3">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary"><ShieldCheck className="h-4 w-4" /></span>
+              <div>
+                <p className="text-sm font-semibold">Backup e portabilità</p>
+                <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">Esporta lavori, registrazioni, turni e obiettivi. Il ripristino aggiunge solo elementi mancanti e non cancella quelli esistenti.</p>
+              </div>
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              <Button variant="outline" className="w-full" onClick={onExportBackup}>
+                <Download className="mr-2 h-4 w-4" /> Esporta JSON
+              </Button>
+              <Button variant="outline" className="w-full" onClick={() => backupInputRef.current?.click()} disabled={backupBusy}>
+                <FileUp className="mr-2 h-4 w-4" /> {backupBusy ? 'Importo…' : 'Ripristina'}
+              </Button>
+              <input
+                ref={backupInputRef}
+                type="file"
+                accept="application/json,.json"
+                className="sr-only"
+                aria-label="Seleziona un backup WorkFlow"
+                onChange={(event) => void importBackup(event.target.files?.[0])}
+              />
+            </div>
+          </div>
           <Button variant="outline" className="w-full" onClick={onSignOut}>
             <LogOut className="mr-2 h-4 w-4" /> Esci dall’account
           </Button>

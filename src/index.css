@@ -1,3 +1,4 @@
+/* Defines app-wide theme tokens, base styles and shared visual components. */
 @import "tailwindcss";
 
 @theme {
@@ -296,67 +297,99 @@ button, input, textarea, select {
   touch-action: manipulation;
 }
 
+@keyframes view-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes tab-enter {
+  from {
+    opacity: 0;
+    transform: translateX(7px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes card-appear {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes sheet-enter {
+  from {
+    opacity: 0;
+    transform: translateY(24px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes nav-indicator {
+  from {
+    opacity: 0;
+    transform: scaleX(0.2);
+  }
+  to {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+}
+
+.view-enter {
+  animation: view-enter 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tab-enter {
+  animation: tab-enter 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.card-appear {
+  animation: card-appear 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.sheet-enter {
+  animation: sheet-enter 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 @media (max-width: 640px) {
   input, textarea, select {
     min-height: 2.75rem;
     font-size: 16px !important;
   }
 
-  .view-enter {
-    animation: view-enter 260ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
-
-  @keyframes view-enter {
-    from {
-      opacity: 0;
-      transform: translateY(8px) scale(0.992);
-    }
-
-    .tab-enter {
-      animation: tab-enter 260ms cubic-bezier(0.22, 1, 0.36, 1);
-    }
-
-    @keyframes tab-enter {
-      from {
-        opacity: 0;
-        transform: translateX(7px);
-      }
-      to {
-        opacity: 1;
-        transform: translateX(0);
-      }
-    }
-
-    @keyframes nav-indicator {
-      from {
-        opacity: 0;
-        transform: scaleX(0.2);
-      }
-      to {
-        opacity: 1;
-        transform: scaleX(1);
-      }
-    }
-
-    @media (prefers-reduced-motion: reduce) {
-      .tab-enter,
-      .view-enter {
-        animation: none;
-      }
-
-      *, *::before, *::after {
-        scroll-behavior: auto !important;
-        transition-duration: 0.01ms !important;
-      }
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0) scale(1);
-    }
-  }
-
   button {
     min-height: 2.75rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tab-enter,
+  .view-enter,
+  .card-appear,
+  .sheet-enter {
+    animation: none;
+  }
+
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
   }
 }
 

@@ -1,3 +1,4 @@
+/** Defines work-goal defaults and reads or writes goal preferences in local storage. */
 export interface WorkGoals {
   monthlyHours: number
   monthlyEarnings: number
