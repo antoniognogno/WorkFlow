@@ -84,7 +84,9 @@ describe('main user workflows', () => {
     const user = userEvent.setup()
     const onAddEntry = vi.fn().mockResolvedValue(undefined)
     const today = new Date()
-    localStorage.setItem('workflow-recurring-shifts', JSON.stringify([{
+    const configKeys = ['workflow-recurring-shifts', 'workflow-widgets-config-v2']
+    const oldValues = configKeys.map((key) => localStorage.getItem(key))
+    localStorage.setItem(configKeys[0], JSON.stringify([{
       id: 'shift-1',
       jobId: job.id,
       weekday: today.getDay(),
@@ -92,6 +94,16 @@ describe('main user workflows', () => {
       end: '12:00',
       breakMinutes: 15,
     }]))
+    localStorage.setItem(configKeys[1], JSON.stringify({
+      timer: false,
+      quickLog: true,
+      unpaidClients: false,
+      weekStrip: true,
+      agendaNext: true,
+      overduePayments: false,
+      monthComparison: false,
+      goals: false,
+    }))
 
     try {
       render(<RegisterView jobs={[job]} entries={[]} trashEntries={[]} onAddEntry={onAddEntry} onUpdateEntry={noopAsync} onDeleteEntry={noopAsync} onRestoreEntry={noopAsync} onPermanentlyDeleteEntry={noopAsync} onCreateJob={noopAsync} />)
@@ -101,7 +113,37 @@ describe('main user workflows', () => {
 
       expect(onAddEntry).toHaveBeenCalledWith('job-1', entry.date, '09:00', '12:00', 15, 0, '')
     } finally {
-      localStorage.removeItem('workflow-recurring-shifts')
+      configKeys.forEach((key, index) => {
+        if (oldValues[index] === null) localStorage.removeItem(key)
+        else localStorage.setItem(key, oldValues[index]!)
+      })
+    }
+  })
+
+  it('enables only quick log and week strip by default', async () => {
+    const user = userEvent.setup()
+    const onAddEntry = vi.fn().mockResolvedValue(undefined)
+    const configKeys = ['workflow-widgets-config', 'workflow-widgets-config-v2']
+    const oldValues = configKeys.map((key) => localStorage.getItem(key))
+    configKeys.forEach((key) => localStorage.removeItem(key))
+
+    try {
+      render(<RegisterView jobs={[job]} entries={[]} trashEntries={[]} onAddEntry={onAddEntry} onUpdateEntry={noopAsync} onDeleteEntry={noopAsync} onRestoreEntry={noopAsync} onPermanentlyDeleteEntry={noopAsync} onCreateJob={noopAsync} />)
+      await user.click(screen.getByRole('button', { name: /Personalizza/ }))
+
+      expect(screen.getByLabelText('Log 1-Tap (preset e recenti)')).toBeChecked()
+      expect(screen.getByLabelText('Settimana a colpo d’occhio')).toBeChecked()
+      expect(screen.getByLabelText('Turno Live (cronometro)')).not.toBeChecked()
+      expect(screen.getByLabelText('Da incassare per cliente')).not.toBeChecked()
+      expect(screen.getByLabelText('Turni agenda di oggi')).not.toBeChecked()
+      expect(screen.getByLabelText('Avviso pagamenti > 30 giorni')).not.toBeChecked()
+      expect(screen.getByLabelText('Confronto mese scorso')).not.toBeChecked()
+      expect(screen.getByLabelText('Progresso obiettivi')).not.toBeChecked()
+    } finally {
+      configKeys.forEach((key, index) => {
+        if (oldValues[index] === null) localStorage.removeItem(key)
+        else localStorage.setItem(key, oldValues[index]!)
+      })
     }
   })
 

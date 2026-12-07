@@ -70,6 +70,17 @@ interface QuickWidgetsProps {
 }
 
 const DEFAULT_WIDGET_CONFIG: WidgetConfig = {
+  timer: false,
+  quickLog: true,
+  unpaidClients: false,
+  weekStrip: true,
+  agendaNext: false,
+  overduePayments: false,
+  monthComparison: false,
+  goals: false,
+}
+
+const LEGACY_WIDGET_CONFIG: WidgetConfig = {
   timer: true,
   quickLog: true,
   unpaidClients: true,
@@ -80,10 +91,27 @@ const DEFAULT_WIDGET_CONFIG: WidgetConfig = {
   goals: false,
 }
 
+const WIDGET_CONFIG_STORAGE_KEY = 'workflow-widgets-config-v2'
+const LEGACY_WIDGET_CONFIG_STORAGE_KEY = 'workflow-widgets-config'
+
 const loadWidgetConfig = (): WidgetConfig => {
   try {
-    const raw = localStorage.getItem('workflow-widgets-config')
-    return raw ? { ...DEFAULT_WIDGET_CONFIG, ...(JSON.parse(raw) as Partial<WidgetConfig>) } : DEFAULT_WIDGET_CONFIG
+    const saved = localStorage.getItem(WIDGET_CONFIG_STORAGE_KEY)
+    if (saved) return { ...DEFAULT_WIDGET_CONFIG, ...(JSON.parse(saved) as Partial<WidgetConfig>) }
+
+    const legacy = localStorage.getItem(LEGACY_WIDGET_CONFIG_STORAGE_KEY)
+    if (!legacy) return DEFAULT_WIDGET_CONFIG
+
+    const previous = JSON.parse(legacy) as Partial<WidgetConfig>
+    const migrated = { ...DEFAULT_WIDGET_CONFIG }
+    const keys = Object.keys(migrated) as Array<keyof WidgetConfig>
+    keys.forEach((key) => {
+      if (typeof previous[key] === 'boolean' && previous[key] !== LEGACY_WIDGET_CONFIG[key]) {
+        migrated[key] = previous[key]
+      }
+    })
+    localStorage.setItem(WIDGET_CONFIG_STORAGE_KEY, JSON.stringify(migrated))
+    return migrated
   } catch {
     return DEFAULT_WIDGET_CONFIG
   }
@@ -135,7 +163,7 @@ export const QuickWidgets: React.FC<QuickWidgetsProps> = ({
   const updateConfig = (key: keyof WidgetConfig, value: boolean) => {
     setConfig((current) => {
       const next = { ...current, [key]: value }
-      localStorage.setItem('workflow-widgets-config', JSON.stringify(next))
+      localStorage.setItem(WIDGET_CONFIG_STORAGE_KEY, JSON.stringify(next))
       return next
     })
   }
