@@ -1,6 +1,6 @@
 /** Covers the main job, shift registration, payment and report user flows. */
 import { describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { JobsView } from '@/components/jobs/JobsView'
 import { RegisterView } from '@/components/register/RegisterView'
@@ -124,6 +124,9 @@ describe('main user workflows', () => {
 
   it('highlights today and shows event dots with a job-color legend', () => {
     const today = toIsoDate(new Date())
+    const tomorrow = new Date()
+    tomorrow.setDate(tomorrow.getDate() + 1)
+    const emptyDateLabel = `${tomorrow.getDate()} ${tomorrow.toLocaleDateString('it-IT', { month: 'long' })}`
     const secondJob = { ...job, id: 'job-2', name: 'Lingue', color: '#b58bc4' }
     const calendarEntries = [
       { ...entry, id: 'calendar-1', date: today },
@@ -131,16 +134,77 @@ describe('main user workflows', () => {
       { ...entry, id: 'calendar-3', jobId: secondJob.id, date: today },
       { ...entry, id: 'calendar-4', jobId: secondJob.id, date: today, start: '19:00', end: '20:00' },
     ]
+    const storageKey = 'workflow-calendar-month-v1'
+    const oldMonth = localStorage.getItem(storageKey)
+    localStorage.removeItem(storageKey)
 
-    render(<CalendarView entries={calendarEntries} jobs={[job, secondJob]} onMoveEntry={async () => true} onBack={() => {}} />)
+    try {
+      render(<CalendarView entries={calendarEntries} jobs={[job, secondJob]} onMoveEntry={async () => true} onBack={() => {}} />)
 
-    const todayButton = screen.getByRole('button', { name: /oggi, 4 registrazioni/ })
-    expect(todayButton).toHaveAttribute('aria-pressed', 'true')
-    expect(todayButton).toHaveClass('ring-2')
-    expect(screen.getByText('+1')).toBeVisible()
-    expect(screen.getByText('Lavori del mese')).toBeVisible()
-    expect(screen.getAllByText('Babysitter').length).toBeGreaterThan(0)
-    expect(screen.getAllByText('Lingue').length).toBeGreaterThan(0)
+      const todayButton = screen.getByRole('button', { name: /oggi, 4 registrazioni/ })
+      expect(todayButton).toHaveAttribute('aria-pressed', 'true')
+      expect(todayButton).toHaveClass('ring-2')
+      expect(screen.getByText('+1')).toBeVisible()
+      expect(screen.getByText('Lavori del mese')).toBeVisible()
+      expect(screen.getAllByText('Babysitter').length).toBeGreaterThan(0)
+      expect(screen.getAllByText('Lingue').length).toBeGreaterThan(0)
+      expect(screen.getByRole('button', { name: `${emptyDateLabel}, 0 registrazioni` }).querySelector('[aria-hidden="true"]')).toBeNull()
+
+      const dots = todayButton.querySelectorAll('[aria-hidden="true"] span.rounded-full')
+      expect(dots[0]).toHaveClass('h-2', 'w-2', 'border-primary')
+      fireEvent.click(screen.getByRole('button', { name: 'Babysitter' }))
+      expect(screen.getByRole('button', { name: 'Babysitter' })).toHaveAttribute('aria-pressed', 'true')
+      expect(dots[0]).toHaveClass('h-3', 'w-3')
+      expect(dots[2]).toHaveClass('h-1.5', 'w-1.5', 'opacity-40')
+      expect(screen.getAllByText('Babysitter · Martina').length).toBeGreaterThan(0)
+      expect(screen.queryByText('Lingue · Martina')).not.toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Lingue' }))
+      expect(screen.getByRole('button', { name: 'Lingue' })).toHaveAttribute('aria-pressed', 'true')
+      expect(screen.getByRole('button', { name: 'Babysitter' })).toHaveAttribute('aria-pressed', 'false')
+      expect(screen.getAllByText('Lingue · Martina').length).toBeGreaterThan(0)
+      fireEvent.click(screen.getByRole('button', { name: 'Mostra tutti' }))
+      expect(screen.getAllByText('Babysitter · Martina').length).toBeGreaterThan(0)
+      expect(screen.getAllByText('Lingue · Martina').length).toBeGreaterThan(0)
+    } finally {
+      if (oldMonth === null) localStorage.removeItem(storageKey)
+      else localStorage.setItem(storageKey, oldMonth)
+    }
+  })
+
+  it('lets the user choose a month, return to today, and remembers the last month', async () => {
+    const user = userEvent.setup()
+    const storageKey = 'workflow-calendar-month-v1'
+    const oldMonth = localStorage.getItem(storageKey)
+    localStorage.setItem(storageKey, '2022-09')
+
+    try {
+      const calendar = render(<CalendarView entries={[]} jobs={[]} onMoveEntry={async () => true} onBack={() => {}} />)
+      const monthPicker = screen.getByRole('button', { name: 'Scegli mese e anno' })
+
+      expect(monthPicker).toHaveTextContent('settembre 2022')
+      expect(screen.getByRole('button', { name: '1 settembre, 0 registrazioni' })).not.toHaveAttribute('aria-pressed', 'true')
+      fireEvent.click(monthPicker)
+      expect(screen.getByRole('dialog', { name: 'Scegli mese e anno' })).toBeVisible()
+      expect(screen.getByRole('spinbutton', { name: 'Anno' })).toHaveValue(2022)
+      fireEvent.click(screen.getByRole('button', { name: 'Ottobre' }))
+      expect(screen.queryByRole('dialog', { name: 'Scegli mese e anno' })).not.toBeInTheDocument()
+      expect(monthPicker).toHaveTextContent('ottobre 2022')
+      expect(localStorage.getItem(storageKey)).toBe('2022-10')
+      expect(screen.getByRole('button', { name: '1 ottobre, 0 registrazioni' })).not.toHaveAttribute('aria-pressed', 'true')
+
+      calendar.unmount()
+      render(<CalendarView entries={[]} jobs={[]} onMoveEntry={async () => true} onBack={() => {}} />)
+      expect(screen.getByRole('button', { name: 'Scegli mese e anno' })).toHaveTextContent('ottobre 2022')
+
+      await user.click(screen.getByRole('button', { name: 'Oggi' }))
+      const now = new Date()
+      expect(screen.getByRole('button', { name: 'Scegli mese e anno' })).toHaveTextContent(now.toLocaleDateString('it-IT', { month: 'long', year: 'numeric' }))
+      expect(screen.getByRole('button', { name: /oggi, 0 registrazioni/ })).toHaveAttribute('aria-pressed', 'true')
+    } finally {
+      if (oldMonth === null) localStorage.removeItem(storageKey)
+      else localStorage.setItem(storageKey, oldMonth)
+    }
   })
 
   it('enables only quick log and week strip by default', async () => {
