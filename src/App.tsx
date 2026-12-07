@@ -892,7 +892,24 @@ export default function App() {
               </div>
             </div>
           }>
-            {currentTab === 'reg' && <RegisterView jobs={jobs} entries={entries} trashEntries={trashEntries} onAddEntry={addEntry} onUpdateEntry={updateEntry} onDeleteEntry={deleteEntry} onRestoreEntry={restoreEntry} onPermanentlyDeleteEntry={permanentlyDeleteEntry} onCreateJob={createJob} />}
+            {currentTab === 'reg' && (
+              <RegisterView
+                jobs={jobs}
+                entries={entries}
+                trashEntries={trashEntries}
+                goals={goals}
+                onAddEntry={addEntry}
+                onUpdateEntry={updateEntry}
+                onDeleteEntry={deleteEntry}
+                onRestoreEntry={restoreEntry}
+                onPermanentlyDeleteEntry={permanentlyDeleteEntry}
+                onCreateJob={createJob}
+                onOpenClientPayments={(client) => {
+                  localStorage.setItem('workflow-payments-client', client)
+                  changeTab('payments')
+                }}
+              />
+            )}
             {currentTab === 'rep' && (
               <ReportView
                 jobs={jobs}

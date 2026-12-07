@@ -216,4 +216,15 @@ describe('main user workflows', () => {
 
     expect(screen.getAllByText(/20,00/).length).toBeGreaterThan(0)
   })
+
+  it('logs a work entry in one tap from the quick log widget', async () => {
+    const user = userEvent.setup()
+    const onAddEntry = vi.fn().mockResolvedValue(undefined)
+    const jobWithPreset = { ...job, presets: [{ id: 'p-1', start: '14:00', end: '16:00' }] }
+
+    render(<RegisterView jobs={[jobWithPreset]} entries={[]} trashEntries={[]} onAddEntry={onAddEntry} onUpdateEntry={noopAsync} onDeleteEntry={noopAsync} onRestoreEntry={noopAsync} onPermanentlyDeleteEntry={noopAsync} onCreateJob={noopAsync} />)
+    await user.click(screen.getByRole('button', { name: /Babysitter · 14:00–16:00/ }))
+
+    expect(onAddEntry).toHaveBeenCalledWith('job-1', entry.date, '14:00', '16:00', 0, 0, '')
+  })
 })

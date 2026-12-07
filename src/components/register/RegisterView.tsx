@@ -6,6 +6,8 @@ import { calculateMinutes, formatCurrency, formatDateItalian, formatDuration } f
 import { Archive, BriefcaseBusiness, CalendarCheck, Check, ChevronDown, Clock3, Pencil, Plus, RotateCcw, Trash2, X } from 'lucide-react'
 import { Select } from '@/components/ui/select'
 import { toast } from 'sonner'
+import type { WorkGoals } from '@/lib/goals'
+import { QuickWidgets } from '@/components/register/QuickWidgets'
 
 interface RecurringShift {
   id: string
@@ -66,12 +68,14 @@ interface RegisterViewProps {
   jobs: Job[]
   entries: Entry[]
   trashEntries: Entry[]
+  goals?: WorkGoals
   onAddEntry: (jobId: string, date: string, start: string, end: string, breakMinutes: number, overtimeMinutes: number, note: string) => Promise<void>
   onUpdateEntry: (id: string, jobId: string, date: string, start: string, end: string, breakMinutes: number, overtimeMinutes: number, note: string) => Promise<void>
   onDeleteEntry: (id: string) => Promise<void>
   onRestoreEntry: (id: string) => Promise<void>
   onPermanentlyDeleteEntry: (id: string) => Promise<void>
   onCreateJob: (name: string, client: string, rate: number, overtimeEnabled: boolean, overtimeMultiplier: number, color?: string) => Promise<void>
+  onOpenClientPayments?: (client: string) => void
 }
 
 const emptyForm = { jobId: '', date: '', start: '16:00', end: '18:00', breakMinutes: '0', overtimeMinutes: '0', note: '' }
@@ -117,7 +121,7 @@ const formatTrashAge = (deletedAt?: string | null) => {
 }
 
 export const RegisterView: React.FC<RegisterViewProps> = ({
-  jobs, entries, trashEntries, onAddEntry, onUpdateEntry, onDeleteEntry, onRestoreEntry, onPermanentlyDeleteEntry, onCreateJob,
+  jobs, entries, trashEntries, goals, onAddEntry, onUpdateEntry, onDeleteEntry, onRestoreEntry, onPermanentlyDeleteEntry, onCreateJob, onOpenClientPayments,
 }) => {
   const today = new Date().toISOString().slice(0, 10)
   const requestedDate = localStorage.getItem('workflow-selected-entry-date')
@@ -253,6 +257,14 @@ export const RegisterView: React.FC<RegisterViewProps> = ({
           </CardContent>
         </Card>
       </div>
+
+      <QuickWidgets
+        jobs={jobs}
+        entries={entries}
+        goals={goals}
+        onAddEntry={onAddEntry}
+        onOpenClientPayments={onOpenClientPayments}
+      />
 
       <Card><CardContent className="p-4">
         <div className="mb-3 flex items-center gap-2">
